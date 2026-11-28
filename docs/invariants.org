@@ -43,3 +43,12 @@ split events or makes live transcripts unreadable.
 Provider commands are shell-quoted and launched through the configured login
 shell.  This preserves arguments and the PATH, credentials, and environment
 established by shell initialization.
+
+* Model catalogs
+Provider catalogs own model names and their supported effort levels. The
+2026-11-28 Codex catalog follows CLI 0.172.0's ten visible models; hidden service
+models remain outside completion. Claude includes active and deprecated models
+that remain available, as listed in [[https://platform.claude.com/docs/en/about-claude/model-deprecations][Anthropic's model lifecycle]];
+effort levels follow [[https://code.claude.com/docs/en/model-config][Claude Code model configuration]]. Unknown names pass
+through without invented effort flags. Version matching preserves named
+variants, dotted versions, snapshot dates and the =[1m]= context suffix.

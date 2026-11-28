@@ -154,9 +154,8 @@ for Codex.
 ;; CLI-specific settings live in a provider plist; `claude' is the default.
 ;; Native option spellings are declared once in :option-vocabulary. A "%s"
 ;; token is replaced by the selected value.
-;; Add a model to the claude provider (newest-first; first = CLI default;
-;; each entry needs its own :efforts, no fallback):
-(push '("claude-opus-5" :efforts ("default" "low" "medium" "high" "max" "ultracode"))
+;; Add a custom native name to completion; nil keeps the CLI's effort default.
+(push '("my-private-model" :efforts nil)
       (plist-get (alist-get 'claude agnostic-llm-providers) :models))
 
 ;; Files/dirs that mark a project root.
@@ -170,6 +169,19 @@ for Codex.
 ```
 
 `M-x customize-group RET agnostic-llm RET` lists everything.
+
+The 2026-11-28 catalog includes Fable 5.2/5.1/5, Opus 5.5 through 4.5,
+Sonnet 5.5/5/4.6/4.5, Haiku 5.5/4.5, and Mythos 5.2/5.1/5/preview.
+Availability follows [Anthropic's model lifecycle](https://platform.claude.com/docs/en/about-claude/model-deprecations)
+and your account. Effort choices follow the [Claude Code model configuration](https://code.claude.com/docs/en/model-config);
+models without documented CLI effort controls defer to the CLI.
+The Codex catalog matches the ten visible models and their advertised efforts
+in Codex CLI 0.172.0's model catalog, fetched on 2026-11-28: GPT-6.2 Sol/Astra,
+GPT-6.1 Terra/Sol, GPT-6 Astra/Sol/Luna, and GPT-5.6 Sol/Terra/Luna.
+
+Native model names can also be set directly or entered at `M` (Set default model).
+Dated snapshots and `[1m]` variants inherit known base-model efforts; other custom
+names retain their exact spelling and have no guessed effort options.
 
 ## Development
 

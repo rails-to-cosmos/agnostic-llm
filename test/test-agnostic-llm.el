@@ -88,7 +88,7 @@ session keeps its persistence anchored to the directory it launched in."
     ("claude-opus-4-6"  . (:efforts ("default" "low" "medium" "high" "max")))
     ("claude-sonnet-4-6" . (:efforts ("default" "low" "medium" "high" "max")))
     ("claude-haiku-4-5" . (:efforts ("default" "low" "medium" "high" "max"))))
-  "Fixture table mirroring the shipped provider `:models' default.
+  "Fixture table for model-version and effort resolution.
 Every entry declares its own `:efforts'; there is no fallback.")
 
 (defmacro test-agnostic-llm--with-models (models &rest body)
@@ -615,6 +615,41 @@ infixes, so opening it signals \"Suffix command ... is not defined\"."
                           forms))
     (should (member '(autoload 'agnostic-llm-menu "agnostic-llm" nil t)
                     forms))))
+
+(ert-deftest test-codex-catalog-matches-selectable-cli-models ()
+  "Offer each selectable Codex CLI model with its advertised efforts."
+  (let ((agnostic-llm-provider 'codex))
+    (dolist (entry '(("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-6.2-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-6.1-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-6.1-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-6-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
+                     ("gpt-5.6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-5.6-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                     ("gpt-5.6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))))
+      (should (member (car entry) (agnostic-llm-model-choices)))
+      (should (equal (plist-get (cdr entry) :efforts)
+                     (agnostic-llm-effort-choices-for-model (car entry)))))))
+
+(ert-deftest test-model-variants-keep-independent-efforts ()
+  "Resolve dotted versions and dated variants without matching custom IDs."
+  (let ((agnostic-llm-provider 'codex))
+    (should (equal (agnostic-llm--model-split "gpt-6.2-sol") '("gpt-sol" (6 2))))
+    (should (member "ultra" (agnostic-llm-effort-choices-for-model "gpt-6.2-sol")))
+    (should-not (member "ultra" (agnostic-llm-effort-choices-for-model "gpt-6-luna")))
+    (should-not (agnostic-llm-effort-choices-for-model "gpt-6.2-custom"))
+    (should-not (agnostic-llm-effort-choices-for-model "gpt-6.2-sol-custom"))
+    (should (equal (agnostic-llm-effort-choices-for-model "gpt-6.2-sol-20261128")
+                   (agnostic-llm-effort-choices-for-model "gpt-6.2-sol"))))
+  (let ((agnostic-llm-provider 'claude))
+    (should (equal (agnostic-llm-effort-choices-for-model "claude-opus-4-6[1m]")
+                   (agnostic-llm-effort-choices-for-model "claude-opus-4-6")))
+    (dolist (model '("claude-fable-5-2" "claude-fable-5-1" "claude-opus-5-5"
+                     "claude-sonnet-5-5" "claude-haiku-5-5"))
+      (should (member model (agnostic-llm-model-choices)))
+      (should (member "xhigh" (agnostic-llm-effort-choices-for-model model))))))
 
 (provide 'test-agnostic-llm)
 ;;; test-agnostic-llm.el ends here

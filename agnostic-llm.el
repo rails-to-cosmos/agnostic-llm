@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.13.0.0.20261109.0
+;; Package-Version: 0.14.0.0.20261128.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -82,14 +82,25 @@ the Claude CLI."
             :session-dir         "~/.claude/projects/"
             :session-file-regexp "\\.jsonl\\'"
             :model-prefix        "claude-"
-            :models              (("claude-fable-5"    . (:efforts ("default" "low" "medium" "high" "max" "ultracode")))
-                                  ("claude-sonnet-5"   . (:efforts ("default" "low" "medium" "high" "max" "ultracode")))
-                                  ("claude-opus-5"     . (:efforts ("default" "low" "medium" "high" "max" "ultracode")))
-                                  ("claude-opus-4-8"   . (:efforts ("default" "low" "medium" "high" "max" "ultracode")))
-                                  ("claude-opus-4-7"   . (:efforts ("default" "low" "medium" "high" "max")))
-                                  ("claude-opus-4-6"   . (:efforts ("default" "low" "medium" "high" "max")))
+            :models              (("claude-fable-5-2" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-fable-5-1" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-fable-5" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-opus-5-5" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-opus-5" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-opus-4-8" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-opus-4-7" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-opus-4-6" . (:efforts ("default" "low" "medium" "high" "max")))
+                                  ("claude-opus-4-5" . (:efforts nil))
+                                  ("claude-sonnet-5-5" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-sonnet-5" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
                                   ("claude-sonnet-4-6" . (:efforts ("default" "low" "medium" "high" "max")))
-                                  ("claude-haiku-4-5"  . (:efforts ("default" "low" "medium" "high" "max")))))
+                                  ("claude-sonnet-4-5" . (:efforts nil))
+                                  ("claude-haiku-5-5" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultracode")))
+                                  ("claude-haiku-4-5" . (:efforts nil))
+                                  ("claude-mythos-5-2" . (:efforts nil))
+                                  ("claude-mythos-5-1" . (:efforts nil))
+                                  ("claude-mythos-5" . (:efforts nil))
+                                  ("claude-mythos-preview" . (:efforts nil))))
 
     (codex :executable          "codex"
            :continue-flag       "resume --last"
@@ -108,10 +119,16 @@ the Claude CLI."
            :session-file-function    agnostic-llm--codex-session-file
            :extract-response-function agnostic-llm--codex-extract-last-response
            :bubble-json-events  t
-           :models              (("gpt-6-astra"   . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
-                                 ("gpt-5.6-sol"   . (:efforts ("default" "none" "low" "medium" "high" "xhigh" "max")))
-                                 ("gpt-5.6-terra" . (:efforts ("default" "none" "low" "medium" "high" "xhigh" "max")))
-                                 ("gpt-5.6-luna"  . (:efforts ("default" "none" "low" "medium" "high" "xhigh" "max"))))))
+           :models              (("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-6.2-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-6.1-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-6.1-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-6-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
+                                 ("gpt-5.6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-5.6-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-5.6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max"))))))
 
   "Registry of agentic-CLI providers, keyed by symbol.
 Each entry is (SYMBOL . PLIST); `agnostic-llm-provider' names the active
@@ -292,20 +309,23 @@ vterm and to the inline bubble (captured once at bubble creation)."
 ;; governs a model's effort levels.
 
 (defun agnostic-llm--model-split (model)
-  "Split MODEL into (FAMILY NUMS), without resolving aliases.
-FAMILY is the family string (\"opus\", \"sonnet\", ...) or nil.  NUMS is
-the version as a list of integers (major minor ...); it is empty for a
-bare alias like \"opus\".  The provider's `:model-prefix' (e.g. `claude-')
-and any trailing date component (an eight-digit YYYYMMDD snapshot, such as
-the 20251001 in \"haiku-4-5-20251001\") are ignored."
-  (let* ((name (string-remove-prefix (or (agnostic-llm--provider-get :model-prefix) "")
-                                     (or model "")))
-         (parts (split-string name "-" t)))
-    (list (car parts)
-          (cl-loop for p in (cdr parts)
-                   when (and (string-match-p "\\`[0-9]+\\'" p)
-                             (not (string-match-p "\\`[0-9]\\{8\\}\\'" p)))
-                   collect (string-to-number p)))))
+  "Split MODEL into its family name and numeric version components.
+Strip the provider prefix, a trailing snapshot date and the [1m] suffix.
+Preserve variant names such as sol, terra and luna in the family."
+  (let* ((name (string-remove-prefix
+                (or (agnostic-llm--provider-get :model-prefix) "")
+                (or model "")))
+         (name (string-remove-suffix "[1m]" name))
+         (parts (split-string name "-" t))
+         family version)
+    (dolist (part parts)
+      (cond
+       ((string-match-p "\\`[0-9]\\{8\\}\\'" part))
+       ((string-match-p "\\`[0-9]+\\(?:\\.[0-9]+\\)*\\'" part)
+        (setq version (append version (mapcar #'string-to-number
+                                               (split-string part "\\.")))))
+       (t (push part family))))
+    (list (and family (mapconcat #'identity (nreverse family) "-")) version)))
 
 (defun agnostic-llm--model-spec (model)
   "Return the provider `:models' entry for MODEL, or nil when unknown.
