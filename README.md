@@ -41,6 +41,10 @@ is the default. Roadmap in
 - **Native Codex integration** — interactive sessions use `codex resume
   --last`, bubbles use resumable `codex exec --json` threads, and the response
   viewer reads Codex rollout JSONL by project.
+- **Failure recovery** — a provider lists its known breakages in
+  `:recovery-rules`; a session or bubble that hits one clears it and retries
+  once, and `agnostic-llm-doctor` runs the same checks on demand. See
+  [docs/invariants.org](docs/invariants.org).
 
 ## Requirements
 
@@ -137,6 +141,7 @@ for Codex.
 | `agnostic-llm-toggle-vterm-session` | Toggle `*vterm:*` ↔ `*llm:*`       |
 | `agnostic-llm-set-default-model` | Persist the default model                      |
 | `agnostic-llm-add-fixme` / `-todo`  | Annotate at point                           |
+| `agnostic-llm-doctor`            | Check the provider's health and clear it       |
 
 ## Configuration
 

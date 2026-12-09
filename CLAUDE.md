@@ -8,5 +8,6 @@
 - Capture each bubble's provider, root, session, model, effort, and permission posture buffer-locally when it opens.
 - Preserve incomplete JSONL fragments between process-filter calls and tolerate malformed or partially written transcript lines.
 - Shell-quote provider commands and launch them through the configured login shell.
+- Keep known breakages in a provider's `:recovery-rules`; recover at most once per launch or turn.
 
 Evidence and failure modes are documented in [docs/invariants.org](docs/invariants.org).

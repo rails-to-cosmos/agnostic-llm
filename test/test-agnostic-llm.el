@@ -75,6 +75,15 @@ session keeps its persistence anchored to the directory it launched in."
   (let ((lines (agnostic-llm--diff-added-lines "a\nb\n" "a\nx\nb\n")))
     (should (equal '(2) lines))))
 
+(ert-deftest test-diff-added-lines-handles-multiple-hunks ()
+  "Report new line numbers across separate additions and replacements."
+  (should (equal '(2 5)
+                 (agnostic-llm--diff-added-lines
+                  "a\nb\nc\nd\n" "a\nx\nb\nc\ny\nd\n")))
+  (should (equal '(2)
+                 (agnostic-llm--diff-added-lines
+                  "a\nb\nc\n" "a\nx\nc\n"))))
+
 ;; ---------------------------------------------------------------------------
 ;; Model / effort resolution
 ;; ---------------------------------------------------------------------------
@@ -650,6 +659,211 @@ infixes, so opening it signals \"Suffix command ... is not defined\"."
                      "claude-sonnet-5-5" "claude-haiku-5-5"))
       (should (member model (agnostic-llm-model-choices)))
       (should (member "xhigh" (agnostic-llm-effort-choices-for-model model))))))
+
+;; ---------------------------------------------------------------------------
+;; Failure recovery
+;; ---------------------------------------------------------------------------
+
+(defconst test-agnostic-llm--stale-daemon-error
+  "model/list failed during TUI bootstrap: model/list failed: This chat uses \
+model provider \"wrike-aiproxy\", which is no longer configured. Restore this \
+provider's configuration to continue. (code -32600), data: \
+{\"type\":\"modelProviderNotConfigured\",\"modelProvider\":\"wrike-aiproxy\"}"
+  "The real Codex error this recovery path was written for.")
+
+(ert-deftest test-codex-recovery-rule-matches-stale-daemon ()
+  "The shipped Codex rule recognizes the stale-daemon error and its fix."
+  (let* ((agnostic-llm-provider 'codex)
+         (rule (agnostic-llm--recovery-match
+                test-agnostic-llm--stale-daemon-error)))
+    (should rule)
+    (should (eq (plist-get rule :id) 'stale-daemon))
+    (should (equal (plist-get rule :command)
+                   '("codex" "remote-control" "stop")))
+    (should (eq rule (agnostic-llm--recovery-rule 'stale-daemon)))))
+
+(ert-deftest test-recovery-ignores-unrelated-and-unarmed-providers ()
+  "Ordinary output matches nothing; a provider without rules recovers nothing."
+  (let ((agnostic-llm-provider 'codex))
+    (should-not (agnostic-llm--recovery-match "tokens used 21,198"))
+    (should-not (agnostic-llm--recovery-match nil)))
+  (let ((agnostic-llm-provider 'claude))
+    (should-not (agnostic-llm--recovery-match
+                 test-agnostic-llm--stale-daemon-error))))
+
+(ert-deftest test-recovery-honors-auto-recover-switch ()
+  "`agnostic-llm-auto-recover' nil suppresses matching."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-auto-recover nil))
+    (should-not (agnostic-llm--recovery-match
+                 test-agnostic-llm--stale-daemon-error))))
+
+(ert-deftest test-codex-daemon-versions-read-release-paths ()
+  "Daemon versions come from the release path of app-server processes only."
+  (let ((listing (concat
+                  "/Users/u/.codex/packages/app-server-daemon/releases/"
+                  "0.173.0-aarch64-apple-darwin/bin/codex app-server --managed-daemon\n"
+                  "/Users/u/.codex/packages/app-server-daemon/releases/"
+                  "0.173.0-aarch64-apple-darwin/bin/codex app-server daemon pid-update-loop\n"
+                  "codex --yolo\n"
+                  "emacs\n")))
+    (should (equal (agnostic-llm--codex-daemon-versions listing) '("0.173.0")))
+    (should-not (agnostic-llm--codex-daemon-versions "codex --yolo\nemacs\n"))))
+
+(ert-deftest test-codex-preflight-flags-version-drift ()
+  "A daemon older than the CLI is stale; a matching one is healthy."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm--codex-cli-version "0.174.0"))
+    (cl-letf (((symbol-function 'agnostic-llm--codex-daemon-versions)
+               (lambda (&rest _) '("0.173.0"))))
+      (should (eq (plist-get (agnostic-llm--codex-preflight) :id) 'stale-daemon)))
+    (cl-letf (((symbol-function 'agnostic-llm--codex-daemon-versions)
+               (lambda (&rest _) '("0.174.0"))))
+      (should-not (agnostic-llm--codex-preflight)))
+    (cl-letf (((symbol-function 'agnostic-llm--codex-daemon-versions)
+               (lambda (&rest _) nil)))
+      (should-not (agnostic-llm--codex-preflight)))))
+
+(ert-deftest test-codex-preflight-accepts-a-newer-daemon ()
+  "Only a daemon that predates the CLI is stale.
+A CLI upgrade inside a running Emacs leaves the cached
+`agnostic-llm--codex-cli-version' behind, so the fresh daemon reads as
+newer; stopping it on every launch kills a healthy daemon."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm--codex-cli-version "0.174.0"))
+    (cl-letf (((symbol-function 'agnostic-llm--codex-daemon-versions)
+               (lambda (&rest _) '("0.175.0"))))
+      (should-not (agnostic-llm--codex-preflight)))))
+
+(ert-deftest test-version-string-extracts-dotted-version ()
+  "Version parsing accepts the CLI's banner and rejects text without one."
+  (should (equal (agnostic-llm--version-string "codex-cli 0.174.0\n") "0.174.0"))
+  (should-not (agnostic-llm--version-string "codex-cli\n"))
+  (should-not (agnostic-llm--version-string nil)))
+
+(ert-deftest test-recovery-runs-command-through-the-login-shell ()
+  "A rule's command reaches the shell quoted, and its exit status is reported."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-shell "/bin/sh")
+        (agnostic-llm-shell-args '("-c"))
+        (calls nil))
+    (cl-letf (((symbol-function 'call-process)
+               (lambda (program &rest args)
+                 (push (cons program args) calls)
+                 0)))
+      (should (agnostic-llm--recovery-run
+               (agnostic-llm--recovery-rule 'stale-daemon))))
+    (should (equal (car calls)
+                   '("/bin/sh" nil nil nil "-c"
+                     "exec codex remote-control stop")))))
+
+(ert-deftest test-recovery-run-reports-a-failed-command ()
+  "A recovery command that exits non-zero returns nil."
+  (let ((agnostic-llm-provider 'codex))
+    (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 1)))
+      (should-not (agnostic-llm--recovery-run
+                   (agnostic-llm--recovery-rule 'stale-daemon))))))
+
+(ert-deftest test-bubble-recovers-once-per-turn ()
+  "A matching bubble error resends the turn once, then defers to the user."
+  (let ((agnostic-llm-provider 'codex)
+        (resends 0))
+    (cl-letf (((symbol-function 'agnostic-llm--recovery-run) (lambda (_rule) t))
+              ((symbol-function 'agnostic-llm--bubble-spawn-turn)
+               (lambda (&rest _)
+                 (cl-incf resends)
+                 (setq-local agnostic-llm--bubble-recovery-attempted nil))))
+      (with-temp-buffer
+        (setq-local agnostic-llm--bubble-provider 'codex)
+        (setq-local agnostic-llm--bubble-last-prompt "hello")
+        (setq-local agnostic-llm--bubble-last-error
+                    test-agnostic-llm--stale-daemon-error)
+        (should (agnostic-llm--bubble-recover))
+        (should (equal resends 1))
+        (should agnostic-llm--bubble-recovery-attempted)
+        ;; The same failure again in the same turn draws no second attempt.
+        (should-not (agnostic-llm--bubble-recover))
+        (should (equal resends 1))))))
+
+(ert-deftest test-bubble-recovery-skips-unrelated-failures ()
+  "A bubble that failed for another reason keeps its normal exit handling."
+  (let ((agnostic-llm-provider 'codex))
+    (cl-letf (((symbol-function 'agnostic-llm--recovery-run)
+               (lambda (_rule) (error "Recovery must not run"))))
+      (with-temp-buffer
+        (setq-local agnostic-llm--bubble-provider 'codex)
+        (setq-local agnostic-llm--bubble-last-prompt "hello")
+        (should-not (agnostic-llm--bubble-recover))
+        (setq-local agnostic-llm--bubble-last-error "rate limit reached")
+        (should-not (agnostic-llm--bubble-recover))))))
+
+(ert-deftest test-vterm-exit-recovers-a-session-once ()
+  "A session vterm that died with a known failure is cleared and reopened."
+  (let ((agnostic-llm-provider 'codex)
+        (relaunches nil))
+    (cl-letf (((symbol-function 'agnostic-llm--recovery-run) (lambda (_rule) t))
+              ((symbol-function 'run-at-time)
+               (lambda (_time _repeat function &rest args)
+                 (push (cons function args) relaunches))))
+      (with-temp-buffer
+        (insert test-agnostic-llm--stale-daemon-error)
+        (setq-local agnostic-llm-provider 'codex)
+        (setq-local agnostic-llm--launch-spec '("*llm:proj*" "codex" nil nil nil nil))
+        (agnostic-llm--vterm-exit-recover (current-buffer) "exited abnormally")
+        (should (equal (length relaunches) 1))
+        (should (eq (caar relaunches) #'agnostic-llm--relaunch-session))
+        (should agnostic-llm--recovery-attempted)
+        ;; The reopened session carries the flag, so it fails openly next time.
+        (agnostic-llm--vterm-exit-recover (current-buffer) "exited abnormally")
+        (should (equal (length relaunches) 1))))))
+
+(ert-deftest test-vterm-exit-ignores-a-clean-exit ()
+  "A session the user quit is not relaunched, whatever its scrollback holds.
+`vterm-exit-functions' fires on every exit, and the whole scrollback is
+matched, so text the session merely printed about a known failure must not
+resurrect a session that finished normally."
+  (let ((agnostic-llm-provider 'codex)
+        (runs 0))
+    (cl-letf (((symbol-function 'agnostic-llm--recovery-run)
+               (lambda (_rule) (cl-incf runs) nil)))
+      (with-temp-buffer
+        (insert "$ grep -n " test-agnostic-llm--stale-daemon-error "\n$ exit\n")
+        (setq-local agnostic-llm-provider 'codex)
+        (setq-local agnostic-llm--launch-spec '("*llm:proj*" "codex" nil nil nil nil))
+        (agnostic-llm--vterm-exit-recover (current-buffer) "finished\n")
+        (should (equal runs 0))
+        (should-not agnostic-llm--recovery-attempted)))))
+
+(ert-deftest test-bubble-recovery-keeps-the-conversation ()
+  "Resending the failed turn preserves the turns that came before it."
+  (let ((agnostic-llm-provider 'codex))
+    (cl-letf (((symbol-function 'agnostic-llm--recovery-run) (lambda (_rule) t))
+              ((symbol-function 'agnostic-llm--bubble-start-thinking) #'ignore)
+              ((symbol-function 'start-process)
+               (lambda (name buffer &rest _)
+                 (make-pipe-process :name name :buffer buffer :noquery t))))
+      (with-temp-buffer
+        (setq-local agnostic-llm--bubble-provider 'codex)
+        (setq-local agnostic-llm--bubble-last-prompt "second question")
+        (setq-local agnostic-llm--bubble-last-error
+                    test-agnostic-llm--stale-daemon-error)
+        (insert "— first question\n\nthe earlier answer\n\n— second question\n\n")
+        (unwind-protect
+            (progn
+              (should (agnostic-llm--bubble-recover))
+              (should (string-match-p "the earlier answer" (buffer-string))))
+          (when (process-live-p agnostic-llm--bubble-process)
+            (delete-process agnostic-llm--bubble-process)))))))
+
+(ert-deftest test-vterm-exit-ignores-non-session-buffers ()
+  "A vterm without a launch spec is left alone."
+  (let ((agnostic-llm-provider 'codex))
+    (cl-letf (((symbol-function 'agnostic-llm--recovery-run)
+               (lambda (_rule) (error "Recovery must not run"))))
+      (with-temp-buffer
+        (insert test-agnostic-llm--stale-daemon-error)
+        (agnostic-llm--vterm-exit-recover (current-buffer) "finished")
+        (should-not agnostic-llm--recovery-attempted)))))
 
 (provide 'test-agnostic-llm)
 ;;; test-agnostic-llm.el ends here

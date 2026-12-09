@@ -12,7 +12,7 @@ help:
 	@echo "  lint     Run package-lint + checkdoc (auto-installs package-lint from MELPA)"
 	@echo "  checkdoc Run checkdoc over the package; fail on any finding"
 	@echo "  compile  Byte-compile with warnings as errors"
-	@echo "  test     Run the ERT suite in batch mode"
+	@echo "  test     Run the version bump checks and ERT suite in batch mode"
 	@echo "  clean    Remove .elc files"
 	@echo "  major    Bump MAJOR, reset lower parts, stamp date, reset REV"
 	@echo "  minor    Bump MINOR, reset lower parts, stamp date, reset REV"
@@ -52,6 +52,7 @@ compile: clean
 	  -f batch-byte-compile $(PACKAGE)
 
 test:
+	sh test/test-version-bumps.sh
 	$(EMACS) --batch \
 	  --eval "(require 'package)" \
 	  --eval "(package-initialize)" \

@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.14.0.0.20261128.0
+;; Package-Version: 0.15.0.0.20261209.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -119,6 +119,11 @@ the Claude CLI."
            :session-file-function    agnostic-llm--codex-session-file
            :extract-response-function agnostic-llm--codex-extract-last-response
            :bubble-json-events  t
+           :preflight-function  agnostic-llm--codex-preflight
+           :recovery-rules      ((:id stale-daemon
+                                  :match "modelProviderNotConfigured\\|model/list failed\\|no longer configured"
+                                  :command ("codex" "remote-control" "stop")
+                                  :description "stale Codex app-server daemon"))
            :models              (("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6.2-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6.1-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
@@ -158,6 +163,12 @@ fields may supply function symbols in `:session-command-function',
 `:bubble-command-function', `:session-file-function', and
 `:extract-response-function'.  `:bubble-json-events' selects the Codex-style
 JSONL event filter, which also learns the server-assigned session id.
+
+A provider may describe its known failure modes with `:recovery-rules', a
+list of plists `(:id SYMBOL :match REGEXP :command ARGV :description TEXT)'.
+A session or bubble that fails with output matching REGEXP runs ARGV once and
+retries.  `:preflight-function' takes no arguments and returns a rule to run
+before a session launches, or nil.  See `agnostic-llm-auto-recover'.
 
 Named sessions use `:named-session-function' to resolve a display name to a
 resume id and `:named-sessions-function' to enumerate `(NAME ID FILE)' records
@@ -228,11 +239,124 @@ the CLI under Emacs's own environment."
   "Shell COMMAND wrapped for `vterm-shell': its `agnostic-llm--shell-argv', quoted."
   (mapconcat #'shell-quote-argument (agnostic-llm--shell-argv command) " "))
 
+(defun agnostic-llm--shell-output (command)
+  "Return the standard output of shell COMMAND, run like a session command."
+  (let ((argv (agnostic-llm--shell-argv command)))
+    (with-output-to-string
+      (apply #'call-process (car argv) nil standard-output nil (cdr argv)))))
+
+;;; Failure recovery
+;;
+;; A provider lists its known failure signatures in `:recovery-rules'.  When a
+;; session or bubble dies with matching output, the rule's command runs once
+;; and the turn is retried.  Rules and preflight checks are provider data; the
+;; matching and running code below is provider-neutral.
+
+(defcustom agnostic-llm-auto-recover t
+  "Whether a matching `:recovery-rules' entry runs on a provider failure.
+Recovery runs at most once per session launch and once per bubble turn, so a
+failure that survives it reaches you untouched."
+  :type 'boolean
+  :group 'agnostic-llm)
+
+(defun agnostic-llm--recovery-match (text)
+  "Return the active provider's first `:recovery-rules' entry matching TEXT."
+  (when (and agnostic-llm-auto-recover (stringp text))
+    (cl-find-if (lambda (rule) (string-match-p (plist-get rule :match) text))
+                (agnostic-llm--provider-get :recovery-rules))))
+
+(defun agnostic-llm--recovery-rule (id)
+  "Return the active provider's recovery rule whose `:id' is ID."
+  (cl-find-if (lambda (rule) (eq (plist-get rule :id) id))
+              (agnostic-llm--provider-get :recovery-rules)))
+
+(defun agnostic-llm--recovery-run (rule)
+  "Run RULE's `:command' and report it.  Return non-nil when it succeeds."
+  (let* ((command (mapconcat #'shell-quote-argument (plist-get rule :command) " "))
+         (argv (agnostic-llm--shell-argv command))
+         (status (apply #'call-process (car argv) nil nil nil (cdr argv)))
+         (ok (eq status 0)))
+    (message "agnostic-llm: %s — ran %s%s"
+             (plist-get rule :description) command
+             (if ok "" (format " (exit %s)" status)))
+    ok))
+
+(defun agnostic-llm--preflight ()
+  "Run the active provider's `:preflight-function' and clear what it reports."
+  (when agnostic-llm-auto-recover
+    (when-let* ((check (agnostic-llm--provider-get :preflight-function))
+                (rule (funcall check)))
+      (agnostic-llm--recovery-run rule))))
+
+(defvar agnostic-llm--codex-cli-version nil
+  "Cached Codex CLI version, resolved once per Emacs session.")
+
+(defun agnostic-llm--version-string (text)
+  "Return the first dotted version number in TEXT, or nil."
+  (when (and text (string-match "\\([0-9]+\\(?:\\.[0-9]+\\)+\\)" text))
+    (match-string 1 text)))
+
+(defun agnostic-llm--codex-cli-version ()
+  "Return the Codex CLI's version, asking the CLI once per Emacs session."
+  (or agnostic-llm--codex-cli-version
+      (setq agnostic-llm--codex-cli-version
+            (agnostic-llm--version-string
+             (agnostic-llm--shell-output
+              (concat (shell-quote-argument
+                       (agnostic-llm--provider-get :executable))
+                      " --version"))))))
+
+(defun agnostic-llm--codex-daemon-versions (&optional ps-output)
+  "Versions of running Codex app-server daemons, read from their release paths.
+PS-OUTPUT substitutes for a live process listing in tests."
+  (let ((listing (or ps-output
+                     (with-output-to-string
+                       (call-process "ps" nil standard-output nil "-eo" "command"))))
+        (versions nil))
+    (dolist (line (split-string listing "\n" t) (nreverse versions))
+      (when (and (string-match-p "codex app-server" line)
+                 (string-match "/releases/\\([0-9]+\\(?:\\.[0-9]+\\)+\\)" line))
+        (cl-pushnew (match-string 1 line) versions :test #'equal)))))
+
+(defun agnostic-llm--codex-preflight ()
+  "Return the stale-daemon rule when a running daemon predates the Codex CLI.
+A daemon started before a CLI upgrade keeps serving the configuration it
+parsed at startup, which surfaces as `modelProviderNotConfigured' once
+`~/.codex/config.toml' gains a provider."
+  (let ((cli (agnostic-llm--codex-cli-version)))
+    (when (and cli
+               (cl-find-if (lambda (version) (version< version cli))
+                           (agnostic-llm--codex-daemon-versions)))
+      (agnostic-llm--recovery-rule 'stale-daemon))))
+
+;;;###autoload
+(defun agnostic-llm-doctor ()
+  "Report the active provider's health and clear what its rules can fix."
+  (interactive)
+  (let ((rules (agnostic-llm--provider-get :recovery-rules))
+        (stale (when-let* ((check (agnostic-llm--provider-get :preflight-function)))
+                 (funcall check))))
+    (cond
+     ((null rules)
+      (message "agnostic-llm: %s has no recovery rules" agnostic-llm-provider))
+     (stale
+      (agnostic-llm--recovery-run stale))
+     ((y-or-n-p (format "No %s problem detected; run its recovery commands anyway? "
+                        agnostic-llm-provider))
+      (mapc #'agnostic-llm--recovery-run rules))
+     (t (message "agnostic-llm: %s looks healthy" agnostic-llm-provider)))))
+
 (defvar-local agnostic-llm-session-name nil
   "User-facing role name of this session, or nil for the default session.")
 
 (defvar-local agnostic-llm-session-label nil
   "Provider-native display name of this session, or nil when unnamed.")
+
+(defvar-local agnostic-llm--launch-spec nil
+  "Arguments that opened this session vterm, for one relaunch after recovery.")
+
+(defvar-local agnostic-llm--recovery-attempted nil
+  "Non-nil once recovery ran for this session vterm.")
 
 (defun agnostic-llm--send-startup-input (buffer text)
   "Send one startup TEXT line to live vterm BUFFER."
@@ -253,15 +377,49 @@ the CLI under Emacs's own environment."
     (name command &optional same-window session-name session-label startup-inputs)
   "Open an LLM vterm NAME running COMMAND via `agnostic-llm--shell-wrap'.
 Pops to another window unless SAME-WINDOW.  SESSION-NAME and SESSION-LABEL
-become buffer-local identity.  STARTUP-INPUTS are submitted after launch."
+become buffer-local identity.  STARTUP-INPUTS are submitted after launch.
+The arguments are kept buffer-locally so `agnostic-llm--vterm-exit-recover'
+can reopen the same session after clearing a known provider failure."
+  (agnostic-llm--preflight)
   (let ((vterm-shell (agnostic-llm--shell-wrap command))
-        (provider agnostic-llm-provider))
+        (provider agnostic-llm-provider)
+        (spec (list name command same-window session-name session-label
+                    startup-inputs)))
     (if same-window (vterm name) (vterm-other-window name))
     (setq-local agnostic-llm-provider provider)
+    (setq-local agnostic-llm--launch-spec spec)
     (setq-local agnostic-llm-session-name session-name)
     (setq-local agnostic-llm-session-label session-label)
     (when startup-inputs
       (agnostic-llm--schedule-startup-inputs (current-buffer) startup-inputs))))
+
+(defun agnostic-llm--relaunch-session (buffer spec provider)
+  "Reopen the session SPEC describes under PROVIDER, replacing dead BUFFER."
+  (when (and (buffer-live-p buffer)
+             (not (process-live-p (get-buffer-process buffer))))
+    (kill-buffer buffer))
+  (let ((agnostic-llm-provider provider))
+    (apply #'agnostic-llm--open-vterm spec)
+    (setq-local agnostic-llm--recovery-attempted t)))
+
+(defun agnostic-llm--vterm-exit-recover (buffer event)
+  "Clear a known provider failure that killed session BUFFER, then reopen it.
+EVENT describes the process exit; a clean exit needs no recovery.
+Runs from `vterm-exit-functions', which fires while BUFFER still holds the
+CLI's output and before `vterm-kill-buffer-on-exit' discards it."
+  (when (and (buffer-live-p buffer)
+             (not (string-prefix-p "finished" event))
+             (buffer-local-value 'agnostic-llm--launch-spec buffer)
+             (not (buffer-local-value 'agnostic-llm--recovery-attempted buffer)))
+    (with-current-buffer buffer
+      (when-let* ((rule (agnostic-llm--recovery-match
+                         (buffer-substring-no-properties (point-min) (point-max)))))
+        (setq-local agnostic-llm--recovery-attempted t)
+        (when (agnostic-llm--recovery-run rule)
+          (run-at-time 0 nil #'agnostic-llm--relaunch-session
+                       buffer agnostic-llm--launch-spec agnostic-llm-provider))))))
+
+(add-hook 'vterm-exit-functions #'agnostic-llm--vterm-exit-recover)
 
 (defcustom agnostic-llm-project-root-markers
   '(".git" ".claude" "CLAUDE.md" ".codex" "AGENTS.md")
@@ -1134,6 +1292,12 @@ e.g. \"By the way, briefly: \" as a plain-text framing preamble."
   "The most recent user prompt sent in this bubble.
 Used by `agnostic-llm--bubble-promote' to forward it to the main session.")
 
+(defvar-local agnostic-llm--bubble-last-error nil
+  "Provider error message reported during this bubble's current turn.")
+
+(defvar-local agnostic-llm--bubble-recovery-attempted nil
+  "Non-nil once recovery ran for this bubble's current turn.")
+
 (defvar-local agnostic-llm--bubble-input-start nil
   "Marker at the start of the user's current input region.
 Nil on the very first send (no conversation history yet); a live marker
@@ -1335,9 +1499,23 @@ LLM turn marker."
                      (agnostic-llm--bubble-insert-output
                       (or (alist-get 'text item) "")))))
                 ("error"
-                 (agnostic-llm--bubble-insert-output
-                  (format "[Codex error: %s]"
-                          (or (alist-get 'message event) "unknown error"))))))))))))
+                 (let ((message (or (alist-get 'message event) "unknown error")))
+                   (setq-local agnostic-llm--bubble-last-error message)
+                   (agnostic-llm--bubble-insert-output
+                    (format "[Codex error: %s]" message))))))))))))
+
+(defun agnostic-llm--bubble-recover ()
+  "Clear a known provider failure in this bubble's turn and resend it once.
+Return non-nil when the turn was resent, which leaves the bubble running."
+  (let ((agnostic-llm-provider agnostic-llm--bubble-provider)
+        (prompt agnostic-llm--bubble-last-prompt))
+    (when-let* ((rule (and prompt
+                           (not agnostic-llm--bubble-recovery-attempted)
+                           (agnostic-llm--recovery-match
+                            agnostic-llm--bubble-last-error))))
+      (when (agnostic-llm--recovery-run rule)
+        (agnostic-llm--bubble-spawn-turn prompt)
+        (setq-local agnostic-llm--bubble-recovery-attempted t)))))
 
 (defun agnostic-llm--bubble-sentinel (proc _event)
   "Process sentinel for PROC: append a fresh input prompt and hand control back."
@@ -1349,13 +1527,14 @@ LLM turn marker."
             (inhibit-read-only t))
         (pcase status
           ('exit
-           (goto-char (point-max))
-           (insert "\n\n" (propertize "— " 'face 'agnostic-llm-bubble-user-face))
-           (setq-local agnostic-llm--bubble-input-start (copy-marker (point) nil))
-           (setq header-line-format
-                 (propertize
-                  " LLM  C-c C-c send · C-c C-k close · C-c C-m →llm"
-                  'face 'agnostic-llm-bubble-header-face)))
+           (unless (agnostic-llm--bubble-recover)
+             (goto-char (point-max))
+             (insert "\n\n" (propertize "— " 'face 'agnostic-llm-bubble-user-face))
+             (setq-local agnostic-llm--bubble-input-start (copy-marker (point) nil))
+             (setq header-line-format
+                   (propertize
+                    " LLM  C-c C-c send · C-c C-k close · C-c C-m →llm"
+                    'face 'agnostic-llm-bubble-header-face))))
           ('signal
            (setq header-line-format
                  (propertize " LLM  (cancelled — C-c C-k close)"
@@ -1439,7 +1618,7 @@ so only the response is rendered."
           (dash (propertize "— " 'face 'agnostic-llm-bubble-user-face)))
       (cond
        (explicit-prompt
-        (erase-buffer))
+        (goto-char (point-max)))
        (has-history
         (delete-region agnostic-llm--bubble-input-start (point-max))
         (goto-char (point-max))
@@ -1453,6 +1632,8 @@ so only the response is rendered."
             (propertize " LLM  (running — C-c C-k cancel)"
                         'face 'agnostic-llm-bubble-header-face)))
     (setq-local agnostic-llm--bubble-json-remainder "")
+    (setq-local agnostic-llm--bubble-last-error nil)
+    (setq-local agnostic-llm--bubble-recovery-attempted nil)
     (let* ((agnostic-llm-provider agnostic-llm--bubble-provider)
            (json-events (agnostic-llm--provider-get :bubble-json-events))
            (args (agnostic-llm--shell-argv
@@ -1681,14 +1862,22 @@ where the timer fires but nothing actually changed on disk)."
             (with-temp-file old-file (insert old))
             (with-temp-file new-file (insert new))
             (with-temp-buffer
-              (call-process "diff" nil t nil
-                            "--new-line-format=%dn\n"
-                            "--old-line-format="
-                            "--unchanged-line-format="
-                            old-file new-file)
+              (let ((status (call-process "diff" nil t nil
+                                          "-U" "0" old-file new-file)))
+                (unless (memq status '(0 1))
+                  (error "diff failed: %s" (buffer-string))))
               (goto-char (point-min))
-              (while (re-search-forward "^\\([0-9]+\\)$" nil t)
-                (push (string-to-number (match-string 1)) lines))))
+              (let (line)
+                (while (not (eobp))
+                  (cond
+                   ((looking-at "^@@ -[0-9]+\\(?:,[0-9]+\\)? [+]\\([0-9]+\\)")
+                    (setq line (string-to-number (match-string 1))))
+                   ((and line (looking-at "^[+]"))
+                    (push line lines)
+                    (setq line (1+ line)))
+                   ((and line (looking-at "^ "))
+                    (setq line (1+ line))))
+                  (forward-line 1)))))
         (ignore-errors (delete-file old-file))
         (ignore-errors (delete-file new-file)))
       (nreverse lines))))

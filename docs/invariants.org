@@ -44,6 +44,27 @@ Provider commands are shell-quoted and launched through the configured login
 shell.  This preserves arguments and the PATH, credentials, and environment
 established by shell initialization.
 
+* Failure recovery
+Known provider breakages live in the registry as ~:recovery-rules~ and
+~:preflight-function~; ~agnostic-llm--recovery-match~ and
+~agnostic-llm--recovery-run~ stay provider-neutral.  Recovery runs at most
+once per session launch and once per bubble turn, so a failure that survives
+it reaches the user intact instead of looping.
+
+Codex ships one rule.  A ~codex app-server~ daemon serves each TUI session
+the configuration it parsed at startup, so a daemon that outlives an edit to
+=~/.codex/config.toml= answers ~model/list~ with ~modelProviderNotConfigured~
+and the session dies at bootstrap; ~codex remote-control stop~ clears it and
+the daemon restarts on demand.  Observed 2026-12-04 with CLI 0.174.0 against
+a daemon from 0.173.0, which is what ~agnostic-llm--codex-preflight~ detects
+before a launch.
+
+Session detection hangs on ~vterm-exit-functions~, which runs while the
+buffer still holds the CLI's output and before ~vterm-kill-buffer-on-exit~
+discards it.  Bubble detection reads the JSONL ~error~ event, and recovery
+runs from the sentinel so the failed process has exited before its
+replacement spawns into the same buffer.
+
 * Model catalogs
 Provider catalogs own model names and their supported effort levels. The
 2026-11-28 Codex catalog follows CLI 0.172.0's ten visible models; hidden service
