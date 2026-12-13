@@ -196,8 +196,10 @@ catalog from 2026-12-13. GPT-6.3 Astra adds the `persistent` reasoning
 effort. GPT-5.6 Sol and Terra retain their effort choices when set
 explicitly.
 
-The Antigravity model picker includes documented Gemini and Orchestrator
-choices. Run `agy models` to see the choices available to your account.
+The Antigravity model picker shows `gemini-pro-orchestrator-neon` and
+`gemini-pro-orchestrator-carbon`. Selecting Carbon passes
+`--model gemini-pro-orchestrator` to Antigravity.
+Run `agy models` to see the choices available to your account.
 [Antigravity model and effort flags](https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent)
 
 Native model names can also be set directly or entered at `M` (Set default model).

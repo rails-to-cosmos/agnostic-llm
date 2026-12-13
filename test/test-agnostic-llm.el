@@ -600,7 +600,16 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
                        default-directory t nil name) " "))))
     (should (equal (agnostic-llm--session-shell-command default-directory nil "abc")
                    (agnostic-llm--shell-command-from-argv
-                    '("agy" "--conversation" "abc" "--model" "Orchestrator (Neon)"))))))
+                    '("agy" "--conversation" "abc" "--model" "Orchestrator (Neon)"))))
+    (dolist (selection '(("gemini-pro-orchestrator-neon" . "gemini-pro-orchestrator-neon")
+                         ("gemini-pro-orchestrator-carbon" . "gemini-pro-orchestrator")))
+      (should (member (car selection) (agnostic-llm-model-choices)))
+      (let ((agnostic-llm-model (car selection)))
+        (should (equal (agnostic-llm--session-shell-command default-directory nil "abc")
+                       (format "agy --conversation abc --model %s" (cdr selection)))))
+      (should (equal (cadr (member "--model" (agnostic-llm--antigravity-bubble-command
+                                            "hi" nil (car selection) nil nil)))
+                     (cdr selection))))))
 
 (ert-deftest test-antigravity-named-launch-waits-for-provider-input ()
   "A named launch passes its role to AGY without typing into its startup UI."

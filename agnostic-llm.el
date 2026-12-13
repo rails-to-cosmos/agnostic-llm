@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.16.0.0.20261213.0
+;; Package-Version: 0.16.1.0.20261213.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -155,8 +155,9 @@ Default `claude' drives the Claude CLI."
                           ("gemini-3.7-flash-medium" . (:efforts ("default" "medium" "high")))
                           ("gemini-3.6-flash-medium" . (:efforts ("default" "medium" "high")))
                           ("gemini-3.1-pro-high" . (:efforts nil))
-                          ("Orchestrator (Neon)" . (:efforts nil))
-                          ("Orchestrator (Carbon)" . (:efforts nil)))))
+                          ("gemini-pro-orchestrator-neon" . (:efforts nil))
+                          ("gemini-pro-orchestrator-carbon" . (:cli-id "gemini-pro-orchestrator"
+                                                              :efforts nil)))))
 
   "Registry of agentic-CLI providers, keyed by symbol.
 Each entry is (SYMBOL . PLIST); `agnostic-llm-provider' names the active
@@ -183,6 +184,7 @@ one.  PLIST fields:
                        model's effort levels.  The first entry supplies
                        effort choices when no model is selected.  Entries
                        with `:hidden' are omitted from the model picker.
+                       Optional `:cli-id' overrides NAME in the model flag.
 
 Providers whose CLI or session layout cannot be expressed by those simple
 fields may supply function symbols in `:session-command-function',
@@ -236,7 +238,9 @@ the option is inactive and produces no arguments."
 
 (defun agnostic-llm--provider-options-args (model effort dangerous)
   "Derive provider argv for semantic MODEL, EFFORT, and DANGEROUS options."
-  (append (agnostic-llm--provider-option-args 'model model)
+  (append (agnostic-llm--provider-option-args
+           'model (or (plist-get (cdr (assoc model (agnostic-llm--models))) :cli-id)
+                      model))
           (agnostic-llm--provider-option-args 'effort effort)
           (agnostic-llm--provider-option-args 'dangerous dangerous)))
 
@@ -475,9 +479,8 @@ The names come from the active provider's visible models, in table order."
 
 (defcustom agnostic-llm-model nil
   "Model name passed through the active provider's option vocabulary.
-Nil means use the CLI's own default (whatever its config picks).  A
-string is passed through verbatim — full names like \"claude-opus-4-7\"
-or aliases like \"opus\" both work with the claude provider.
+Nil uses the CLI's configured default.  A string is passed through
+verbatim unless its catalog entry specifies a `:cli-id'.
 
 Normally toggled per-invocation via the `-m' switch in `agnostic-llm-menu'
 rather than set directly.  Applies to the main `*llm:PROJECT*'
