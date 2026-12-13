@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.15.0.0.20261209.0
+;; Package-Version: 0.16.0.0.20261213.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -60,10 +60,11 @@
 
 (defcustom agnostic-llm-provider 'claude
   "Symbol selecting the active entry in `agnostic-llm-providers'.
-The built-in choices are `claude' and `codex'.  Default `claude' drives
-the Claude CLI."
+The built-in choices are `claude', `codex', and `antigravity'.
+Default `claude' drives the Claude CLI."
   :type '(choice (const :tag "Claude Code" claude)
                  (const :tag "OpenAI Codex" codex)
+                 (const :tag "Google Antigravity" antigravity)
                  (symbol :tag "Other registered provider"))
   :group 'agnostic-llm)
 
@@ -124,16 +125,38 @@ the Claude CLI."
                                   :match "modelProviderNotConfigured\\|model/list failed\\|no longer configured"
                                   :command ("codex" "remote-control" "stop")
                                   :description "stale Codex app-server daemon"))
-           :models              (("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+           :models              (("gpt-6.3-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra" "persistent")))
+                                 ("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6.2-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6.1-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6.1-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                                  ("gpt-6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
-                                 ("gpt-5.6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
-                                 ("gpt-5.6-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
-                                 ("gpt-5.6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max"))))))
+                                 ("gpt-5.6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
+                                 ("gpt-5.6-sol" . (:hidden t :efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+                                 ("gpt-5.6-terra" . (:hidden t :efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))))
+
+    (antigravity :executable    "agy"
+                 :resume-flag   "--conversation"
+                 :print-flag    "--print"
+                 :option-vocabulary ((model "--model" "%s")
+                                     (effort "--effort" "%s")
+                                     (dangerous "--dangerously-skip-permissions"))
+                 :session-introduction-flag "--prompt-interactive"
+                 :bubble-command-function agnostic-llm--antigravity-bubble-command
+                 :bubble-json-events agnostic-llm--antigravity-bubble-event
+                 :bubble-separate-stderr t
+                 :models (("gemini-4-hydrogen-medium" . (:efforts ("default" "low" "medium" "high" "xhigh")))
+                          ("gemini-4-neon-medium" . (:efforts ("default" "low" "medium" "high" "xhigh")))
+                          ("gemini-4-carbon-medium" . (:efforts ("default" "low" "medium" "high")))
+                          ("gemini-4-argon-medium" . (:efforts ("default" "medium" "high")))
+                          ("gemini-3.8-flash-medium" . (:efforts ("default" "medium" "high")))
+                          ("gemini-3.7-flash-medium" . (:efforts ("default" "medium" "high")))
+                          ("gemini-3.6-flash-medium" . (:efforts ("default" "medium" "high")))
+                          ("gemini-3.1-pro-high" . (:efforts nil))
+                          ("Orchestrator (Neon)" . (:efforts nil))
+                          ("Orchestrator (Carbon)" . (:efforts nil)))))
 
   "Registry of agentic-CLI providers, keyed by symbol.
 Each entry is (SYMBOL . PLIST); `agnostic-llm-provider' names the active
@@ -148,6 +171,8 @@ one.  PLIST fields:
   :session-id-flag     pin a stable session id (bubble turns).
   :resume-flag         resume a session by id.
   :session-name-flag   name a new interactive session.
+  :session-introduction-flag
+                       send a named session's first prompt with FLAG=TEXT.
   :session-dir         session-store root; the project directory encodes
                        into one component under it.
   :session-file-regexp matches a session transcript there (newest by
@@ -155,14 +180,18 @@ one.  PLIST fields:
   :model-prefix        vendor prefix stripped before family/version
                        parsing (e.g. \"claude-\").
   :models              catalog as (NAME . PLIST); each `:efforts' lists a
-                       model's effort levels.  Newest-first; the first is
-                       the CLI default.
+                       model's effort levels.  The first entry supplies
+                       effort choices when no model is selected.  Entries
+                       with `:hidden' are omitted from the model picker.
 
 Providers whose CLI or session layout cannot be expressed by those simple
 fields may supply function symbols in `:session-command-function',
 `:bubble-command-function', `:session-file-function', and
-`:extract-response-function'.  `:bubble-json-events' selects the Codex-style
-JSONL event filter, which also learns the server-assigned session id.
+`:extract-response-function'.  `:bubble-json-events' accepts a function
+that handles each decoded JSONL event in the bubble buffer.  The value t
+uses the Codex handler.  `:bubble-separate-stderr' keeps diagnostics out of
+the event stream and displays them when a process fails without an error
+event.
 
 A provider may describe its known failure modes with `:recovery-rules', a
 list of plists `(:id SYMBOL :match REGEXP :command ARGV :description TEXT)'.
@@ -440,8 +469,9 @@ tool-use confirmation prompts."
 
 (defun agnostic-llm-model-choices ()
   "Return the model names offered by `agnostic-llm-menu' under the `-m' switch.
-The names come from the active provider's model catalog, in table order."
-  (mapcar #'car (agnostic-llm--models)))
+The names come from the active provider's visible models, in table order."
+  (cl-loop for (name . spec) in (agnostic-llm--models)
+           unless (plist-get spec :hidden) collect name))
 
 (defcustom agnostic-llm-model nil
   "Model name passed through the active provider's option vocabulary.
@@ -677,10 +707,11 @@ by `agnostic-llm', `agnostic-llm--bubble-promote', and
 DIR encodes into one component under `:session-dir' by replacing each `/'
 and `.' with `-' (e.g. /home/u/.config → -home-u--config), matching
 claude's layout."
-  (let ((encoded (replace-regexp-in-string
-                  "[/.]" "-"
-                  (directory-file-name (expand-file-name dir)))))
-    (expand-file-name encoded (agnostic-llm--provider-get :session-dir))))
+  (when-let* ((store (agnostic-llm--provider-get :session-dir)))
+    (let ((encoded (replace-regexp-in-string
+                    "[/.]" "-"
+                    (directory-file-name (expand-file-name dir)))))
+      (expand-file-name encoded store))))
 
 (defun agnostic-llm--jsonl-last-value (file key)
   "Return the last string value for KEY in JSONL FILE's 64 KiB prefix."
@@ -705,14 +736,11 @@ claude's layout."
   "Return the session id named NAME under Claude project ROOT, or nil."
   (let ((dir (agnostic-llm--session-dir root))
         match)
-    (when (file-directory-p dir)
+    (when (and dir (file-directory-p dir))
       (dolist (file (directory-files dir t "\\.jsonl\\'" t))
         (when (equal name (agnostic-llm--jsonl-last-value file 'customTitle))
           (when (or (null match)
-                    (time-less-p (file-attribute-modification-time
-                                  (file-attributes (cdr match)))
-                                 (file-attribute-modification-time
-                                  (file-attributes file))))
+                    (agnostic-llm--file-newer-p file (cdr match)))
             (setq match (cons (file-name-base file) file))))))
     (car match)))
 
@@ -720,7 +748,7 @@ claude's layout."
   "Return Claude's named `(NAME ID FILE)' sessions under project ROOT."
   (let ((dir (agnostic-llm--session-dir root))
         result)
-    (when (file-directory-p dir)
+    (when (and dir (file-directory-p dir))
       (dolist (file (directory-files dir t "\\.jsonl\\'" t))
         (when-let* ((name (agnostic-llm--jsonl-last-value file 'customTitle)))
           (push (list name (file-name-base file) file) result))))
@@ -836,7 +864,7 @@ provider-native name for a new session; INTRODUCTION is its first prompt."
   (if-let* ((builder (agnostic-llm--provider-get :session-command-function)))
       (funcall builder root fresh resume-id agnostic-llm-model agnostic-llm-effort
                agnostic-llm-dangerously-skip-permissions name introduction)
-    (let* ((exe (agnostic-llm--provider-get :executable))
+    (let* ((exe (shell-quote-argument (agnostic-llm--provider-get :executable)))
            (base (cond
                   (resume-id
                    (format "%s %s %s" exe (agnostic-llm--provider-get :resume-flag)
@@ -845,16 +873,19 @@ provider-native name for a new session; INTRODUCTION is its first prompt."
                    (format "%s %s %s" exe
                            (agnostic-llm--provider-get :session-name-flag)
                            (shell-quote-argument name)))
-                  ((and (not fresh) (agnostic-llm--session-file root))
+                  ((and (not fresh) (not name) (agnostic-llm--session-file root))
                    (concat exe " " (agnostic-llm--provider-get :continue-flag)))
                   (t exe)))
            (options (agnostic-llm--provider-options-args
                      agnostic-llm-model agnostic-llm-effort
                      agnostic-llm-dangerously-skip-permissions))
-           (argv (append options
-                         (and name introduction
-                              (agnostic-llm--provider-get :session-name-flag)
-                              (list introduction)))))
+           (prompt-args
+            (when (and name introduction (not resume-id))
+              (if-let* ((flag (agnostic-llm--provider-get :session-introduction-flag)))
+                  (list (concat flag "=" introduction))
+                (when (agnostic-llm--provider-get :session-name-flag)
+                  (list introduction)))))
+           (argv (append options prompt-args)))
       (if argv
           (concat base " " (agnostic-llm--shell-command-from-argv argv))
         base))))
@@ -922,10 +953,10 @@ are ranked by mtime, so the session the live CLI is appending wins (names
 are random UUIDs, so name order is meaningless)."
   (if-let* ((finder (agnostic-llm--provider-get :session-file-function)))
       (funcall finder dir)
-    (let ((sdir (agnostic-llm--session-dir dir)))
-      (when (file-directory-p sdir)
-        (car (sort (directory-files sdir t (agnostic-llm--provider-get :session-file-regexp) t)
-                   #'agnostic-llm--file-newer-p))))))
+    (when-let* ((sdir (agnostic-llm--session-dir dir))
+                ((file-directory-p sdir)))
+      (car (sort (directory-files sdir t (agnostic-llm--provider-get :session-file-regexp) t)
+                 #'agnostic-llm--file-newer-p)))))
 
 (defun agnostic-llm--session-records (file)
   "Parse FILE (JSONL) into a list of alists, in file order.
@@ -1089,7 +1120,8 @@ With \\[universal-argument] \\[universal-argument]: new buffer, fresh session."
                (default-directory (or user-root root default-directory))
                (base (agnostic-llm--session-buffer-name label))
                (prefix (prefix-numeric-value current-prefix-arg))
-               (resume-id (and session-name
+               (fresh (>= prefix 16))
+               (resume-id (and session-name (not fresh)
                                (agnostic-llm--named-session root provider-name)))
                (introduction (and session-name (null resume-id)
                                   (agnostic-llm--session-introduction
@@ -1101,52 +1133,39 @@ With \\[universal-argument] \\[universal-argument]: new buffer, fresh session."
                 (and rename-template
                      (list (format rename-template provider-name) introduction)))
                (command (agnostic-llm--session-shell-command
-                         root nil resume-id
+                         root fresh resume-id
                          (and session-name (null resume-id) provider-name)
                          introduction)))
     (cond ((= prefix 1)
-           (let* ((base-buffer (get-buffer base))
-                  (existing
-                   (or (and base-buffer
-                            (eq (buffer-local-value 'agnostic-llm-provider base-buffer)
-                                agnostic-llm-provider)
-                            (equal (buffer-local-value 'agnostic-llm-session-name
-                                                       base-buffer)
-                                   session-name)
-                            base-buffer)
-                       (seq-find
-                        (lambda (buffer)
-                          (and (buffer-live-p buffer)
-                               (get-buffer-process buffer)
-                               (eq (buffer-local-value 'agnostic-llm-provider buffer)
-                                   agnostic-llm-provider)
-                               (equal (buffer-local-value 'agnostic-llm-session-name
-                                                          buffer)
-                                      session-name)
-                               (file-equal-p
-                                (buffer-local-value 'default-directory buffer)
-                                default-directory)))
-                        (agnostic-llm--get-buffers)))))
-             (cond
-              ((and existing (buffer-live-p existing)
-                    (get-buffer-process existing))
-               (pop-to-buffer existing))
-              (t
-               (when existing (kill-buffer existing))
-               (agnostic-llm--open-vterm
-                (if base-buffer (generate-new-buffer-name base) base)
-                command nil session-name provider-name
-                startup-inputs)))))
-          ((= prefix 4)
+           (cl-labels
+               ((matches-session-p (buffer)
+                  (and (buffer-live-p buffer)
+                       (eq (buffer-local-value 'agnostic-llm-provider buffer)
+                           agnostic-llm-provider)
+                       (equal (buffer-local-value 'agnostic-llm-session-name buffer)
+                              session-name)
+                       (file-equal-p
+                        (or (buffer-local-value 'agnostic-llm--root-override buffer)
+                            (buffer-local-value 'default-directory buffer))
+                        default-directory))))
+             (let* ((base-buffer (get-buffer base))
+                    (existing
+                     (or (and (matches-session-p base-buffer) base-buffer)
+                         (seq-find
+                          (lambda (buffer)
+                            (and (get-buffer-process buffer)
+                                 (matches-session-p buffer)))
+                          (agnostic-llm--get-buffers)))))
+               (if (and existing (get-buffer-process existing))
+                   (pop-to-buffer existing)
+                 (when existing (kill-buffer existing))
+                 (agnostic-llm--open-vterm
+                  (if base-buffer (generate-new-buffer-name base) base)
+                  command nil session-name provider-name startup-inputs)))))
+          ((or (= prefix 4) fresh)
            (agnostic-llm--open-vterm
             (generate-new-buffer-name base) command nil session-name
-            provider-name startup-inputs))
-          ((>= prefix 16)
-           (agnostic-llm--open-vterm
-            (generate-new-buffer-name base)
-            (agnostic-llm--session-shell-command
-             root t nil provider-name introduction)
-            nil session-name provider-name startup-inputs)))
+            provider-name startup-inputs)))
     ;; A session launched with an explicit USER-ROOT pins its persistence and
     ;; scope to that directory: `agnostic-llm--project-root' in this vterm now
     ;; returns USER-ROOT instead of walking up to an ancestor project marker.
@@ -1335,6 +1354,9 @@ permission posture.")
 (defvar-local agnostic-llm--bubble-json-remainder ""
   "Incomplete JSONL event fragment held between `process-filter' calls.")
 
+(defvar-local agnostic-llm--bubble-streamed-text nil
+  "Non-nil after incremental response text arrived in the current turn.")
+
 (defun agnostic-llm--prepare-bubble-buffer (root)
   "Initialize the current buffer as a bubble rooted at ROOT."
   (agnostic-llm-prompt-mode)
@@ -1441,6 +1463,20 @@ MODEL, EFFORT, and DANGEROUS control the corresponding Codex options."
           ;; is not a Git repository; Codex otherwise refuses `exec'.
           (list "--skip-git-repo-check" "--json" prompt)))
 
+(defun agnostic-llm--antigravity-bubble-command
+    (prompt session-id model effort dangerous)
+  "Build an Antigravity headless command for PROMPT and optional SESSION-ID.
+MODEL and EFFORT select the model and reasoning tier.  DANGEROUS opts
+out of tool permission checks."
+  (append (list (agnostic-llm--provider-get :executable)
+                "--output-format" "stream-json")
+          ;; AGY can default to auto mode even for unattended runs.
+          (unless dangerous (list "--settings" "{\"agentMode\":\"\"}"))
+          (agnostic-llm--provider-options-args model effort dangerous)
+          (when session-id
+            (list (agnostic-llm--provider-get :resume-flag) session-id))
+          (list (concat (agnostic-llm--provider-get :print-flag) "=" prompt))))
+
 (defun agnostic-llm--bubble-clean-chunk (chunk)
   "Strip CR, ANSI CSI sequences, and OSC sequences from CHUNK.
 `ansi-color-apply' handles CSI (colors, cursor); OSC (e.g. title
@@ -1453,10 +1489,16 @@ changes like ESC ] ... BEL) and stray CR are removed by hand."
   "Process filter: clean CHUNK and append to PROC's buffer.
 On the first chunk, replaces the `thinking' indicator with the
 LLM turn marker."
-  (when (buffer-live-p (process-buffer proc))
+  (when (agnostic-llm--bubble-current-process-p proc)
     (with-current-buffer (process-buffer proc)
       (agnostic-llm--bubble-insert-output
        (agnostic-llm--bubble-clean-chunk chunk)))))
+
+(defun agnostic-llm--bubble-current-process-p (proc)
+  "Return non-nil if PROC still owns its bubble's current turn."
+  (let ((buffer (process-buffer proc)))
+    (and (buffer-live-p buffer)
+         (eq proc (buffer-local-value 'agnostic-llm--bubble-process buffer)))))
 
 (defun agnostic-llm--bubble-insert-output (text)
   "Append provider output TEXT to the current bubble."
@@ -1475,34 +1517,94 @@ LLM turn marker."
       (goto-char (point-max)))))
 
 (defun agnostic-llm--bubble-json-filter (proc chunk)
-  "Process Codex JSONL CHUNK from PROC, recording session and prose output."
-  (when (buffer-live-p (process-buffer proc))
+  "Dispatch each complete JSONL event in CHUNK from PROC."
+  (when (agnostic-llm--bubble-current-process-p proc)
     (with-current-buffer (process-buffer proc)
-      (let* ((input (concat agnostic-llm--bubble-json-remainder chunk))
+      (let* ((handler (or (process-get proc 'agnostic-llm-bubble-event-function)
+                          #'agnostic-llm--codex-bubble-event))
+             (input (concat agnostic-llm--bubble-json-remainder chunk))
              (complete (string-suffix-p "\n" input))
              (lines (split-string input "\n"))
              (remainder (unless complete (car (last lines)))))
         (setq-local agnostic-llm--bubble-json-remainder (or remainder ""))
         (dolist (line (if remainder (butlast lines) lines))
-          (unless (string-blank-p line)
-            (let ((event (ignore-errors
-                           (json-parse-string line :object-type 'alist
-                                              :array-type 'list
-                                              :null-object nil :false-object nil))))
-              (pcase (alist-get 'type event)
-                ("thread.started"
-                 (setq-local agnostic-llm--bubble-session-id
-                             (alist-get 'thread_id event)))
-                ("item.completed"
-                 (let ((item (alist-get 'item event)))
-                   (when (equal (alist-get 'type item) "agent_message")
-                     (agnostic-llm--bubble-insert-output
-                      (or (alist-get 'text item) "")))))
-                ("error"
-                 (let ((message (or (alist-get 'message event) "unknown error")))
-                   (setq-local agnostic-llm--bubble-last-error message)
-                   (agnostic-llm--bubble-insert-output
-                    (format "[Codex error: %s]" message))))))))))))
+          (when-let* ((event (ignore-errors
+                               (json-parse-string line :object-type 'alist
+                                                  :null-object nil :false-object nil)))
+                      ((listp event)))
+            (funcall handler event)))))))
+
+(defun agnostic-llm--codex-bubble-event (event)
+  "Record Codex EVENT's thread ID, response, or error."
+  (pcase (alist-get 'type event)
+    ("thread.started"
+     (setq-local agnostic-llm--bubble-session-id (alist-get 'thread_id event)))
+    ("item.completed"
+     (let ((item (alist-get 'item event)))
+       (when (and (listp item) (equal (alist-get 'type item) "agent_message"))
+         (agnostic-llm--bubble-insert-output (or (alist-get 'text item) "")))))
+    ("error"
+     (let ((message (or (alist-get 'message event) "unknown error")))
+       (setq-local agnostic-llm--bubble-last-error message)
+       (agnostic-llm--bubble-insert-output (format "[Codex error: %s]" message))))))
+
+(defun agnostic-llm--antigravity-bubble-event (event)
+  "Handle Antigravity stream-json EVENT in the current bubble."
+  (let* ((kind (alist-get 'event event))
+         (payload (pcase kind
+                    ("step_update" (alist-get 'step_update event))
+                    ("result" (alist-get 'result event))))
+         (id (if (equal kind "init")
+                 (alist-get 'conversation_id event)
+               (and (listp payload) (alist-get 'conversation_id payload)))))
+    (when (and (stringp id) (not (string-empty-p id)))
+      (cond
+       ((and agnostic-llm--bubble-session-id
+             (not (equal id agnostic-llm--bubble-session-id)))
+        (unless agnostic-llm--bubble-last-error
+          (setq-local agnostic-llm--bubble-last-error
+                      "Antigravity returned a different conversation ID")
+          (agnostic-llm--bubble-insert-output
+           (format "[%s]" agnostic-llm--bubble-last-error))))
+       ((member kind '("init" "result"))
+        (setq-local agnostic-llm--bubble-session-id id))))
+    (when (and (listp payload) (not agnostic-llm--bubble-last-error))
+      (pcase kind
+        ("step_update"
+         (when-let* (((equal (alist-get 'step_type payload) "agent_response"))
+                     (text (alist-get 'text_delta payload))
+                     ((stringp text))
+                     ((not (string-empty-p text))))
+           (setq-local agnostic-llm--bubble-streamed-text t)
+           (agnostic-llm--bubble-insert-output text)))
+        ("result"
+         (when-let* ((status (alist-get 'status payload))
+                     ((stringp status)))
+           (if (equal status "SUCCESS")
+               (when-let* (((not agnostic-llm--bubble-streamed-text))
+                           (text (alist-get 'response payload))
+                           ((stringp text))
+                           ((not (string-empty-p text))))
+                 (agnostic-llm--bubble-insert-output text))
+             (let* ((error-text (alist-get 'error payload))
+                    (message (if (and (stringp error-text)
+                                      (not (string-empty-p error-text)))
+                                 error-text
+                               status)))
+               (setq-local agnostic-llm--bubble-last-error message)
+               (agnostic-llm--bubble-insert-output
+                (format "[Antigravity error: %s]" message))))))))))
+
+(defun agnostic-llm--bubble-read-stderr (proc)
+  "Collect PROC's separately captured diagnostics and release their buffer."
+  (when-let* ((buffer (process-get proc 'agnostic-llm-bubble-stderr))
+              ((buffer-live-p buffer)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (when-let* ((stderr-proc (get-buffer-process buffer)))
+            (while (accept-process-output stderr-proc 0 nil t)))
+          (string-trim (agnostic-llm--bubble-clean-chunk (buffer-string))))
+      (kill-buffer buffer))))
 
 (defun agnostic-llm--bubble-recover ()
   "Clear a known provider failure in this bubble's turn and resend it once.
@@ -1519,26 +1621,40 @@ Return non-nil when the turn was resent, which leaves the bubble running."
 
 (defun agnostic-llm--bubble-sentinel (proc _event)
   "Process sentinel for PROC: append a fresh input prompt and hand control back."
-  (when (buffer-live-p (process-buffer proc))
-    (with-current-buffer (process-buffer proc)
-      (agnostic-llm--bubble-stop-thinking (current-buffer))
-      (setq-local agnostic-llm--bubble-process nil)
-      (let ((status (process-status proc))
-            (inhibit-read-only t))
-        (pcase status
-          ('exit
-           (unless (agnostic-llm--bubble-recover)
-             (goto-char (point-max))
-             (insert "\n\n" (propertize "— " 'face 'agnostic-llm-bubble-user-face))
-             (setq-local agnostic-llm--bubble-input-start (copy-marker (point) nil))
+  (let* ((status (process-status proc))
+         (stderr (when (memq status '(exit signal))
+                   (agnostic-llm--bubble-read-stderr proc))))
+    (when (and (memq status '(exit signal))
+               (agnostic-llm--bubble-current-process-p proc))
+      (with-current-buffer (process-buffer proc)
+        (unless (string-empty-p agnostic-llm--bubble-json-remainder)
+          (agnostic-llm--bubble-json-filter proc "\n"))
+        (when (and (eq status 'exit) stderr
+                   (/= (process-exit-status proc) 0)
+                   (not agnostic-llm--bubble-last-error))
+          (setq-local agnostic-llm--bubble-last-error
+                      (if (string-empty-p stderr)
+                          (format "Process exited with status %d" (process-exit-status proc))
+                        stderr))
+          (agnostic-llm--bubble-insert-output
+           (format "[%s]" agnostic-llm--bubble-last-error)))
+        (agnostic-llm--bubble-stop-thinking (current-buffer))
+        (setq-local agnostic-llm--bubble-process nil)
+        (let ((inhibit-read-only t))
+          (pcase status
+            ('exit
+             (unless (agnostic-llm--bubble-recover)
+               (goto-char (point-max))
+               (insert "\n\n" (propertize "— " 'face 'agnostic-llm-bubble-user-face))
+               (setq-local agnostic-llm--bubble-input-start (copy-marker (point) nil))
+               (setq header-line-format
+                     (propertize
+                      " LLM  C-c C-c send · C-c C-k close · C-c C-m →llm"
+                      'face 'agnostic-llm-bubble-header-face))))
+            ('signal
              (setq header-line-format
-                   (propertize
-                    " LLM  C-c C-c send · C-c C-k close · C-c C-m →llm"
-                    'face 'agnostic-llm-bubble-header-face))))
-          ('signal
-           (setq header-line-format
-                 (propertize " LLM  (cancelled — C-c C-k close)"
-                             'face 'agnostic-llm-bubble-header-face))))))))
+                   (propertize " LLM  (cancelled — C-c C-k close)"
+                               'face 'agnostic-llm-bubble-header-face)))))))))
 
 (defun agnostic-llm--bubble-promote ()
   "Close the bubble and open a `*llm:PROJECT*' vterm on the same session.
@@ -1634,19 +1750,38 @@ so only the response is rendered."
     (setq-local agnostic-llm--bubble-json-remainder "")
     (setq-local agnostic-llm--bubble-last-error nil)
     (setq-local agnostic-llm--bubble-recovery-attempted nil)
+    (setq-local agnostic-llm--bubble-streamed-text nil)
     (let* ((agnostic-llm-provider agnostic-llm--bubble-provider)
            (json-events (agnostic-llm--provider-get :bubble-json-events))
+           (filter (if json-events #'agnostic-llm--bubble-json-filter
+                     #'agnostic-llm--bubble-filter))
            (args (agnostic-llm--shell-argv
-                  (mapconcat #'shell-quote-argument
-                             (agnostic-llm--bubble-command prompt) " ")))
+                  (agnostic-llm--shell-command-from-argv
+                   (agnostic-llm--bubble-command prompt))))
            (process-environment
             (append '("NO_COLOR=1" "CLICOLOR=0" "TERM=dumb")
                     process-environment))
-           (proc (apply #'start-process "agnostic-llm-bubble" (current-buffer) args)))
+           (stderr (when (agnostic-llm--provider-get :bubble-separate-stderr)
+                     (generate-new-buffer " *agnostic-llm-bubble-stderr*")))
+           (proc (if stderr
+                     (condition-case err
+                         (make-process :name "agnostic-llm-bubble"
+                                       :buffer (current-buffer)
+                                       :command args :stderr stderr
+                                       :noquery t)
+                       (error
+                        (kill-buffer stderr)
+                        (signal (car err) (cdr err))))
+                   (apply #'start-process "agnostic-llm-bubble" (current-buffer) args))))
       (setq-local agnostic-llm--bubble-process proc)
-      (set-process-filter proc (if json-events
-                                   #'agnostic-llm--bubble-json-filter
-                                 #'agnostic-llm--bubble-filter))
+      (when stderr
+        (when-let* ((stderr-proc (get-buffer-process stderr)))
+          (set-process-sentinel stderr-proc #'ignore)
+          (set-process-query-on-exit-flag stderr-proc nil))
+        (process-put proc 'agnostic-llm-bubble-stderr stderr))
+      (when (functionp json-events)
+        (process-put proc 'agnostic-llm-bubble-event-function json-events))
+      (set-process-filter proc filter)
       (set-process-sentinel proc #'agnostic-llm--bubble-sentinel))))
 
 ;;;###autoload
@@ -2247,15 +2382,12 @@ function)."
       agnostic-llm-model))
 
 (defun agnostic-llm--menu-effort ()
-  "The effort selected in `agnostic-llm-menu', filtered by the current model.
-Returns nil when no effort is set, or when the set effort is absent from
-the current model's `:efforts' in the provider catalog (e.g. \"ultracode\"
-when the selected model does not offer it), so an unsupported level is
-never passed to the CLI."
-  (let ((effort (agnostic-llm--menu-option-value 'effort)))
-    (and effort
-         (member effort (agnostic-llm-effort-choices-for-model (agnostic-llm--menu-current-model)))
-         effort)))
+  "Return the menu effort or saved default supported by the current model."
+  (let ((effort (agnostic-llm--menu-option-value 'effort))
+        (choices (agnostic-llm-effort-choices-for-model (agnostic-llm--menu-current-model))))
+    (cond
+     ((member effort choices) effort)
+     ((member agnostic-llm-effort choices) agnostic-llm-effort))))
 
 ;;;###autoload
 (defun agnostic-llm-set-default-model (model)
@@ -2321,7 +2453,7 @@ Clear saved model or effort defaults that the new provider does not support."
          (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
         (agnostic-llm-model
          (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
-        (agnostic-llm-effort (or (agnostic-llm--menu-effort) agnostic-llm-effort))
+        (agnostic-llm-effort (agnostic-llm--menu-effort))
         (default-directory (or (plist-get (transient-scope) :root)
                                (if (agnostic-llm--menu-use-cwd-p)
                                    default-directory
@@ -2337,7 +2469,7 @@ Clear saved model or effort defaults that the new provider does not support."
           (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
          (agnostic-llm-model
           (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
-         (agnostic-llm-effort (or (agnostic-llm--menu-effort) agnostic-llm-effort))
+         (agnostic-llm-effort (agnostic-llm--menu-effort))
          (root (or (plist-get scope :root)
                    (when (agnostic-llm--menu-use-cwd-p) default-directory)))
          (label (plist-get scope :label))

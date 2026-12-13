@@ -455,6 +455,26 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
     (should-not (nth 3 command-args))
     (should-not (nth 5 opened))))
 
+(ert-deftest fresh-named-session-introduces-role-with-existing-record ()
+  "A forced fresh launch introduces the role even when its name already exists."
+  (dolist (provider '(claude codex))
+    (let ((agnostic-llm-provider provider)
+          (agnostic-llm-model nil)
+          (agnostic-llm-effort nil)
+          (agnostic-llm-dangerously-skip-permissions nil)
+          (current-prefix-arg '(16))
+          opened)
+      (cl-letf (((symbol-function 'agnostic-llm--named-session)
+                 (lambda (_root _name) "existing-id"))
+                ((symbol-function 'agnostic-llm--open-vterm)
+                 (lambda (&rest args) (setq opened args))))
+        (agnostic-llm default-directory "project" "Worker"))
+      (should-not (string-match-p "existing-id" (nth 1 opened)))
+      (let ((expected (agnostic-llm--session-introduction "worker")))
+        (pcase provider
+          ('claude (should (member expected (split-string-shell-command (nth 1 opened)))))
+          ('codex (should (member expected (nth 5 opened)))))))))
+
 (ert-deftest test-shell-argv-execs-through-user-shell ()
   "The CLI command is exec'd through `agnostic-llm-shell' with its args."
   (let ((agnostic-llm-shell "/bin/zsh")
@@ -551,6 +571,7 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
         (with-current-buffer buffer
           (setq process (make-pipe-process
                          :name "agnostic-llm-json-test" :buffer buffer :noquery t))
+          (setq-local agnostic-llm--bubble-process process)
           (agnostic-llm--bubble-json-filter
            process
            "{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}\n{\"type\":\"item.com")
@@ -561,6 +582,220 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
           (should (equal (buffer-string) "hello")))
       (when (process-live-p process) (delete-process process))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest test-antigravity-session-uses-exact-resume-and-no-transcript-store ()
+  "Antigravity opens fresh unless the caller supplies a conversation ID."
+  (let ((agnostic-llm-provider 'antigravity)
+        (agnostic-llm-model "Orchestrator (Neon)")
+        (agnostic-llm-effort nil)
+        (agnostic-llm-dangerously-skip-permissions nil))
+    (should-not (agnostic-llm--session-dir default-directory))
+    (should-not (agnostic-llm--session-file default-directory))
+    (dolist (name '(nil "project--worker"))
+      (should (equal (split-string-and-unquote
+                      (agnostic-llm--session-shell-command
+                       default-directory nil nil name) " ")
+                     (split-string-and-unquote
+                      (agnostic-llm--session-shell-command
+                       default-directory t nil name) " "))))
+    (should (equal (agnostic-llm--session-shell-command default-directory nil "abc")
+                   (agnostic-llm--shell-command-from-argv
+                    '("agy" "--conversation" "abc" "--model" "Orchestrator (Neon)"))))))
+
+(ert-deftest test-antigravity-named-launch-waits-for-provider-input ()
+  "A named launch passes its role to AGY without typing into its startup UI."
+  (let ((agnostic-llm-provider 'antigravity)
+        (agnostic-llm-model nil)
+        (agnostic-llm-effort nil)
+        (agnostic-llm-dangerously-skip-permissions nil)
+        (current-prefix-arg nil)
+        opened)
+    (cl-letf (((symbol-function 'agnostic-llm--open-vterm)
+               (lambda (&rest args) (setq opened args))))
+      (agnostic-llm default-directory "project" "Worker"))
+    (should (equal "worker" (nth 3 opened)))
+    (should-not (nth 5 opened))
+    (should (string-match-p
+             (regexp-quote (agnostic-llm--session-introduction "worker"))
+             (string-join (split-string-shell-command (nth 1 opened)) " ")))))
+
+(ert-deftest test-menu-model-override-validates-saved-effort ()
+  "Launching Luna through either menu suffix drops Astra's saved persistent tier."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-model "gpt-6.3-astra")
+        (agnostic-llm-effort "persistent")
+        launches)
+    (cl-letf (((symbol-function 'transient-scope)
+               (lambda () (list :root default-directory)))
+              ((symbol-function 'transient-args)
+               (lambda (&rest _) '("--model=gpt-6-luna")))
+              ((symbol-function 'agnostic-llm)
+               (lambda (&rest _) (push (list agnostic-llm-model agnostic-llm-effort) launches)))
+              ((symbol-function 'agnostic-llm-prompt-bubble)
+               (lambda () (push (list agnostic-llm-model agnostic-llm-effort) launches))))
+      (agnostic-llm--menu-open-session)
+      (agnostic-llm--menu-prompt-bubble)
+      (should (equal launches '(("gpt-6-luna" nil) ("gpt-6-luna" nil)))))))
+
+(ert-deftest test-stale-bubble-callbacks-leave-new-turn-intact ()
+  "Late output and exit from an old turn preserve the next turn's state."
+  (with-temp-buffer
+    (let ((old (make-process :name "old-turn" :command '("true")
+                             :buffer (current-buffer) :sentinel #'ignore))
+          (new (make-pipe-process :name "new-turn" :noquery t)))
+      (unwind-protect
+          (progn
+            (while (process-live-p old) (accept-process-output old 0.1))
+            (setq-local agnostic-llm--bubble-process new)
+            (setq-local agnostic-llm--bubble-json-remainder "{")
+            (agnostic-llm--bubble-json-filter old "}")
+            (agnostic-llm--bubble-sentinel old "finished")
+            (should (eq agnostic-llm--bubble-process new))
+            (should (equal agnostic-llm--bubble-json-remainder "{"))
+            (should (string-empty-p (buffer-string))))
+        (delete-process new)))))
+
+(ert-deftest test-antigravity-same-label-keeps-workspaces-independent ()
+  "An existing Antigravity role in another workspace is never reused."
+  (let* ((agnostic-llm-provider 'antigravity)
+         (agnostic-llm-model nil)
+         (agnostic-llm-effort nil)
+         (agnostic-llm-dangerously-skip-permissions nil)
+         (current-prefix-arg nil)
+         (other-root (make-temp-file "llm-other-project-" t))
+         (root (make-temp-file "llm-project-" t))
+         (label (file-name-nondirectory root))
+         (base (agnostic-llm--session-buffer-name (concat label "-worker")))
+         (existing (get-buffer-create base))
+         opened
+         process)
+    (unwind-protect
+        (progn
+          (with-current-buffer existing
+            (setq-local default-directory (file-name-as-directory other-root))
+            (setq-local agnostic-llm-provider 'antigravity)
+            (setq-local agnostic-llm-session-name "worker")
+            (setq process (make-pipe-process :name "llm-other-role"
+                                             :buffer existing :noquery t)))
+          (cl-letf (((symbol-function 'pop-to-buffer)
+                     (lambda (&rest _) (ert-fail "Reused a different workspace")))
+                    ((symbol-function 'agnostic-llm--open-vterm)
+                     (lambda (&rest args) (setq opened args))))
+            (agnostic-llm (file-name-as-directory root) label "worker"))
+          (should (equal (split-string-shell-command (cadr opened))
+                         (list "agy" (concat "--prompt-interactive="
+                                             (agnostic-llm--session-introduction "worker")))))
+          (should-not (equal (car opened) base))
+          (should-not (nth 5 opened)))
+      (when (process-live-p process) (delete-process process))
+      (when (buffer-live-p existing) (kill-buffer existing))
+      (delete-directory root)
+      (delete-directory other-root))))
+
+(ert-deftest test-antigravity-reuses-pinned-root-after-vterm-changes-directory ()
+  "Changing directories inside vterm preserves a named session's pinned root."
+  (let* ((agnostic-llm-provider 'antigravity)
+         (current-prefix-arg nil)
+         (root (make-temp-file "llm-pinned-" t))
+         (child (expand-file-name "src" root))
+         (buffer (generate-new-buffer "*llm:pinned-worker*"))
+         process shown)
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (with-current-buffer buffer
+            (setq-local default-directory (file-name-as-directory child))
+            (setq-local agnostic-llm--root-override root)
+            (setq-local agnostic-llm-provider 'antigravity)
+            (setq-local agnostic-llm-session-name "worker")
+            (setq process (make-pipe-process :name "pinned-worker" :buffer buffer :noquery t)))
+          (cl-letf (((symbol-function 'pop-to-buffer) (lambda (target &rest _) (setq shown target)))
+                    ((symbol-function 'agnostic-llm--open-vterm)
+                     (lambda (&rest _) (ert-fail "Opened a duplicate pinned session"))))
+            (agnostic-llm root "pinned" "worker"))
+          (should (eq shown buffer)))
+      (when (process-live-p process) (delete-process process))
+      (kill-buffer buffer)
+      (delete-directory root t))))
+
+(ert-deftest test-antigravity-bubble-uses-pinned-conversation-and-posture ()
+  "An AGY bubble pins headless resumption and translates optional flags."
+  (let ((agnostic-llm-provider 'antigravity)
+        (agnostic-llm--bubble-model "gemini-4-neon-medium")
+        (agnostic-llm--bubble-effort "xhigh")
+        (agnostic-llm--bubble-dangerous nil)
+        (agnostic-llm--bubble-session-id nil)
+        (agnostic-llm-bubble-prompt-prefix ""))
+    (should (equal (agnostic-llm--bubble-command "--hello")
+                   '("agy" "--output-format" "stream-json"
+                     "--settings" "{\"agentMode\":\"\"}"
+                     "--model" "gemini-4-neon-medium" "--effort" "xhigh"
+                     "--print=--hello")))
+    (setq agnostic-llm--bubble-dangerous t
+          agnostic-llm--bubble-session-id "abc")
+    (should (equal (agnostic-llm--bubble-command "continue")
+                   '("agy" "--output-format" "stream-json"
+                     "--model" "gemini-4-neon-medium" "--effort" "xhigh"
+                     "--dangerously-skip-permissions"
+                     "--conversation" "abc" "--print=continue")))))
+
+(ert-deftest test-antigravity-bubble-streams-and-keeps-conversation-identity ()
+  "Split stream events render assistant deltas once and preserve the ID."
+  (with-temp-buffer
+    (let ((process (make-pipe-process
+                    :name "agnostic-llm-agy-test" :buffer (current-buffer) :noquery t)))
+      (unwind-protect
+          (progn
+            (setq-local agnostic-llm--bubble-process process)
+            (process-put process 'agnostic-llm-bubble-event-function
+                         #'agnostic-llm--antigravity-bubble-event)
+            (agnostic-llm--bubble-json-filter
+             process
+             (concat "not JSON\n[1]\n"
+                     "{\"event\":\"init\",\"conversation_id\":\"abc\"}\n"
+                     "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"abc\","))
+            (agnostic-llm--bubble-json-filter
+             process
+             (concat "\"step_type\":\"agent_response\",\"text_delta\":\"hello\"}}\n"
+                     "{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"tool\",\"text_delta\":\"hidden\"}}\n"
+                     "{\"event\":\"result\",\"result\":{\"conversation_id\":\"abc\",\"status\":\"SUCCESS\",\"response\":\"hello\"}}\n"))
+            (should (equal (buffer-string) "hello"))
+            (should (equal agnostic-llm--bubble-session-id "abc"))
+            (agnostic-llm--bubble-json-filter
+             process
+             "{\"event\":\"result\",\"result\":{\"conversation_id\":\"other\",\"status\":\"SUCCESS\",\"response\":\"unrelated\"}}\n")
+            (should (equal agnostic-llm--bubble-session-id "abc"))
+            (should agnostic-llm--bubble-last-error)
+            (should-not (string-match-p "unrelated" (buffer-string))))
+        (when (process-live-p process) (delete-process process))))))
+
+(ert-deftest test-antigravity-bubble-reads-final-envelope-and-stderr ()
+  "An AGY subprocess can emit a final fragment and keep stderr separate."
+  (let ((agnostic-llm-shell nil))
+    (dolist (test '(("printf '%s' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"only answer\",\"conversation_id\":\"abc\"}}'; printf 'notice' >&2"
+                     "only answer" "abc")
+                    ("printf 'authentication required' >&2; exit 1"
+                     "authentication required" nil)))
+      (cl-letf (((symbol-function 'agnostic-llm--bubble-command)
+                 (lambda (_prompt) (list "sh" "-c" (car test)))))
+        (with-temp-buffer
+          (setq-local agnostic-llm--bubble-provider 'antigravity)
+          (agnostic-llm--bubble-spawn-turn "first turn")
+          (let* ((process agnostic-llm--bubble-process)
+                 (stderr (process-get process 'agnostic-llm-bubble-stderr))
+                 (deadline (time-add (current-time) 5)))
+            (unwind-protect
+                (progn
+                  (while (and agnostic-llm--bubble-process
+                              (time-less-p (current-time) deadline))
+                    (accept-process-output process 0.1))
+                  (should-not agnostic-llm--bubble-process)
+                  (should-not (buffer-live-p stderr))
+                  (should-not (string-match-p "notice" (buffer-string)))
+                  (should (string-match-p (nth 1 test) (buffer-string)))
+                  (should (equal agnostic-llm--bubble-session-id (nth 2 test)))
+                  (should (markerp agnostic-llm--bubble-input-start)))
+              (when (process-live-p process) (delete-process process)))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Session buffer naming
@@ -628,19 +863,23 @@ infixes, so opening it signals \"Suffix command ... is not defined\"."
 (ert-deftest test-codex-catalog-matches-selectable-cli-models ()
   "Offer each selectable Codex CLI model with its advertised efforts."
   (let ((agnostic-llm-provider 'codex))
-    (dolist (entry '(("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
+    (dolist (entry '(("gpt-6.3-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra" "persistent")))
+                     ("gpt-6.2-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6.2-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6.1-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6.1-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6-astra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
-                     ("gpt-5.6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
-                     ("gpt-5.6-terra" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-5.6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))))
       (should (member (car entry) (agnostic-llm-model-choices)))
       (should (equal (plist-get (cdr entry) :efforts)
-                     (agnostic-llm-effort-choices-for-model (car entry)))))))
+                     (agnostic-llm-effort-choices-for-model (car entry)))))
+    (dolist (name '("gpt-5.6-sol" "gpt-5.6-terra"))
+      (should-not (member name (agnostic-llm-model-choices)))
+      (should (member "ultra" (agnostic-llm-effort-choices-for-model name))))
+    (should (equal (car (agnostic-llm-model-choices)) "gpt-6.3-astra"))
+    (should-not (member "persistent" (agnostic-llm-effort-choices-for-model "gpt-6.2-astra")))))
 
 (ert-deftest test-model-variants-keep-independent-efforts ()
   "Resolve dotted versions and dated variants without matching custom IDs."

@@ -10,8 +10,8 @@ system — all under a [`transient`](https://github.com/magit/transient) menu.
 
 Provider-agnostic: the executable, commands, session-store layout, response
 parser, and model/effort catalog live in `agnostic-llm-providers`, keyed by
-`agnostic-llm-provider`. Claude Code and OpenAI Codex are built in; `claude`
-is the default. Roadmap in
+`agnostic-llm-provider`. The built-in providers are Claude Code, OpenAI
+Codex, and Google Antigravity. Claude Code is the default. Roadmap in
 [`docs/multi-backend-design.org`](docs/multi-backend-design.org).
 
 ## Features
@@ -19,11 +19,14 @@ is the default. Roadmap in
 - **Project sessions** — `M-x agnostic-llm` opens a dedicated
   `*llm:PROJECT*` [`vterm`](https://github.com/akermu/emacs-libvterm)
   running the provider's CLI (`claude` by default), one per project root. It
-  continues the most recent session when one exists.
+  reuses a live session. Claude Code and Codex can continue a recorded session
+  when no live buffer is available.
 - **Named sessions** — `-n worker` opens an independent
-  `*llm:PROJECT-worker*` conversation, assigns the provider-native session
-  name, and introduces `worker` as the model's role on its first turn. Claude
-  starts with `--name`; Codex receives `/rename` before the introduction.
+  `*llm:PROJECT-worker*` conversation and introduces `worker` as the model's
+  role on its first turn. Claude starts with `--name`. Codex receives
+  `/rename` before the introduction. Antigravity receives the introduction
+  through `--prompt-interactive`. Use `/rename` inside Antigravity to set a
+  saved conversation title.
 - **Prompt buffer** — `agnostic-llm-prompt` composes a multi-line prompt with
   `@file` completion (project-relative), auto-prepending file/region context,
   and hands it to the session. Prompts are saved to per-project history.
@@ -32,8 +35,8 @@ is the default. Roadmap in
   vterm. Promote it (`C-c C-m`) to a full `*llm:PROJECT*` vterm that resumes
   the same session.
 - **Response viewer** — `agnostic-llm-show-last-response` renders the latest
-  assistant turn (parsed from the session JSONL) into a read-only buffer.
-  Nothing is written to disk.
+  assistant turn from Claude Code or Codex session JSONL into a read-only
+  buffer.
 - **Annotations** — drop `FIXME`/`TODO` comments at point, persisted and
   listable per project, and hand the whole set back to the LLM to resolve.
 - **Model / effort switches** — pick the model and reasoning effort per
@@ -41,6 +44,11 @@ is the default. Roadmap in
 - **Native Codex integration** — interactive sessions use `codex resume
   --last`, bubbles use resumable `codex exec --json` threads, and the response
   viewer reads Codex rollout JSONL by project.
+- **Google Antigravity integration** — interactive sessions run `agy`.
+  Bubbles stream responses with `--output-format stream-json`, and follow-ups
+  and promotion pass the exact `--conversation` ID. New terminal launches
+  start a fresh conversation. Use Antigravity's `/resume` to reopen a saved
+  conversation. [Antigravity CLI reference](https://antigravity.google/docs/cli/reference/)
 - **Failure recovery** — a provider lists its known breakages in
   `:recovery-rules`; a session or bubble that hits one clears it and retries
   once, and `agnostic-llm-doctor` runs the same checks on demand. See
@@ -51,10 +59,11 @@ is the default. Roadmap in
 - Emacs 28.1+ (built `--with-modules`, for `vterm`)
 - [`vterm`](https://github.com/akermu/emacs-libvterm) and
   [`transient`](https://github.com/magit/transient)
-- The active provider's CLI on `PATH`, authenticated (the
-  [`claude`](https://docs.anthropic.com/en/docs/claude-cli) CLI by default, or
-  the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) for the `codex`
-  provider).
+- The active provider's CLI on `PATH`, authenticated. The default uses
+  [Claude Code](https://docs.anthropic.com/en/docs/claude-cli), `codex` uses the
+  [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), and `antigravity` uses
+  [Google Antigravity CLI](https://antigravity.google/docs/install/?tab=cli)
+  (`agy` 1.5.30 or later).
 
 ## Installation
 
@@ -109,12 +118,14 @@ add it to your `load-path`:
 
 The `-m` (model), `-e` (effort), `-n` (session name), `-d` (skip
 permissions), `-c` (current dir), and `-b` (`/btw` prefix) switches apply to
-the launched command. Named sessions resume by provider id and coexist under
-one project root.
+the launched command. Named sessions coexist under one project root. Claude
+Code and Codex can resume a saved named session by its provider ID.
 The menu exports one provider-neutral option vocabulary. Each provider's
 `:option-vocabulary` derives its native argv from those semantic options—for
-example, `-d` becomes `--dangerously-skip-permissions` for Claude and `--yolo`
-for Codex.
+example, `-d` becomes `--dangerously-skip-permissions` for Claude and
+Antigravity, and `--yolo` for Codex. Antigravity bubbles use the CLI's
+request-review mode unless `-d` is set.
+[Antigravity execution modes](https://antigravity.google/docs/cli/modes/)
 
 ### Prompt and bubble keys
 
@@ -150,10 +161,10 @@ for Codex.
 (setq agnostic-llm-model "claude-sonnet-4-6")
 
 ;; Pick one of the built-in providers (also available as menu command B).
-(setq agnostic-llm-provider 'codex) ; or 'claude
+(setq agnostic-llm-provider 'codex) ; or 'claude or 'antigravity
 
 ;; Codex defaults to the model configured by the CLI. Optional overrides:
-(setq agnostic-llm-model "gpt-5.6-terra")
+(setq agnostic-llm-model "gpt-6.3-astra")
 (setq agnostic-llm-effort "medium")
 
 ;; CLI-specific settings live in a provider plist; `claude' is the default.
@@ -180,9 +191,14 @@ Sonnet 5.5/5/4.6/4.5, Haiku 5.5/4.5, and Mythos 5.2/5.1/5/preview.
 Availability follows [Anthropic's model lifecycle](https://platform.claude.com/docs/en/about-claude/model-deprecations)
 and your account. Effort choices follow the [Claude Code model configuration](https://code.claude.com/docs/en/model-config);
 models without documented CLI effort controls defer to the CLI.
-The Codex catalog matches the ten visible models and their advertised efforts
-in Codex CLI 0.172.0's model catalog, fetched on 2026-11-28: GPT-6.2 Sol/Astra,
-GPT-6.1 Terra/Sol, GPT-6 Astra/Sol/Luna, and GPT-5.6 Sol/Terra/Luna.
+The model picker follows the visible entries in the Codex CLI 0.176.0
+catalog from 2026-12-13. GPT-6.3 Astra adds the `persistent` reasoning
+effort. GPT-5.6 Sol and Terra retain their effort choices when set
+explicitly.
+
+The Antigravity model picker includes documented Gemini and Orchestrator
+choices. Run `agy models` to see the choices available to your account.
+[Antigravity model and effort flags](https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent)
 
 Native model names can also be set directly or entered at `M` (Set default model).
 Dated snapshots and `[1m]` variants inherit known base-model efforts; other custom
