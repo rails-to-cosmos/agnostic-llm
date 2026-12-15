@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.16.1.0.20261213.0
+;; Package-Version: 0.18.0.0.20261215.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -108,6 +108,7 @@ Default `claude' drives the Claude CLI."
            :print-flag          "exec"
            :option-vocabulary   ((model "--model" "%s")
                                  (effort "-c" "model_reasoning_effort=%s")
+                                 (profile "--profile" "%s")
                                  (dangerous "--yolo"))
            :session-dir         "~/.codex/sessions/"
            :session-file-regexp "rollout-.*\\.jsonl\\'"
@@ -837,6 +838,10 @@ claude's layout."
   "Return a safely shell-quoted command string for ARGV."
   (mapconcat #'shell-quote-argument argv " "))
 
+(defvar agnostic-llm--codex-profile nil
+  "Profile for the Codex interactive session being launched.
+The value \"default\" selects the base Codex configuration.")
+
 (defun agnostic-llm--codex-session-command
     (root fresh resume-id model effort dangerous &optional name introduction)
   "Build a Codex interactive command for ROOT.
@@ -853,7 +858,11 @@ NAME and INTRODUCTION describe a new named session."
                 (list executable "resume" "--last"))
                (t (list executable)))))
     (agnostic-llm--shell-command-from-argv
-     (append base (agnostic-llm--provider-options-args model effort dangerous)))))
+     (append base
+             (agnostic-llm--provider-options-args model effort dangerous)
+             (agnostic-llm--provider-option-args
+              'profile (unless (equal agnostic-llm--codex-profile "default")
+                         agnostic-llm--codex-profile))))))
 
 (defun agnostic-llm--session-shell-command
     (root &optional fresh resume-id name introduction)
@@ -2336,7 +2345,9 @@ Source-file comment is left untouched — remove it manually if desired."
     '((btw . "--btw")
       (cwd . "-c")
       (dangerous . "--dangerously-skip-permissions")
+      (inline . "--inline")
       (model . "--model=")
+      (profile . "--profile=")
       (effort . "--effort=")
       (session-name . "--session-name="))
     "Provider-neutral arguments exported by `agnostic-llm-menu'.
@@ -2361,7 +2372,8 @@ from each provider's `:option-vocabulary'."))
                                 (string-prefix-p prefix argument)
                                 (substring argument (length prefix))))
                          arguments)))
-    (unless (equal value "default") value)))
+    (unless (and (equal value "default") (not (eq option 'profile)))
+      value)))
 
 (defun agnostic-llm--menu-option-value (option)
   "Return transient OPTION's submitted value, or nil for default."
@@ -2426,7 +2438,8 @@ Clear saved model or effort defaults that the new provider does not support."
   (unless (alist-get provider agnostic-llm-providers)
     (user-error "Unknown provider: %s" provider))
   (customize-save-variable 'agnostic-llm-provider provider)
-  (let ((cleared nil))
+  (let ((agnostic-llm-provider provider)
+        (cleared nil))
     (unless (or (null agnostic-llm-model)
                 (assoc agnostic-llm-model (agnostic-llm--models)))
       (customize-save-variable 'agnostic-llm-model nil)
@@ -2444,41 +2457,69 @@ Clear saved model or effort defaults that the new provider does not support."
                          (if (= (length cleared) 1) "" "s"))
                ""))))
 
-(transient-define-suffix agnostic-llm--menu-prompt-bubble ()
-  "Launch the inline-conversation bubble; honors the menu's switches."
-  :description "Prompt inline (conversation)"
+(transient-define-suffix agnostic-llm--menu-prompt ()
+  "Open a prompt, with an inline conversation when the switch is active."
+  :description "Prompt"
   (interactive)
-  (let ((agnostic-llm-bubble-prompt-prefix
-         (if (agnostic-llm--menu-switch-p 'btw)
-             "/btw "
-           ""))
-        (agnostic-llm-dangerously-skip-permissions
-         (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
-        (agnostic-llm-model
-         (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
-        (agnostic-llm-effort (agnostic-llm--menu-effort))
-        (default-directory (or (plist-get (transient-scope) :root)
-                               (if (agnostic-llm--menu-use-cwd-p)
-                                   default-directory
-                                 (or (agnostic-llm--project-root) default-directory)))))
-    (agnostic-llm-prompt-bubble)))
+  (if (or (agnostic-llm--menu-switch-p 'inline) (consp current-prefix-arg))
+      (let ((agnostic-llm-bubble-prompt-prefix
+             (if (agnostic-llm--menu-switch-p 'btw) "/btw " ""))
+            (agnostic-llm-dangerously-skip-permissions
+             (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
+            (agnostic-llm-model
+             (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
+            (agnostic-llm-effort (agnostic-llm--menu-effort))
+            (agnostic-llm--root-override
+             (or (plist-get (transient-scope) :root)
+                 (when (agnostic-llm--menu-use-cwd-p) default-directory)
+                 agnostic-llm--root-override)))
+        (agnostic-llm-prompt-bubble))
+    (agnostic-llm-prompt)))
 
 (transient-define-suffix agnostic-llm--menu-open-session ()
   "Open the project's agent session vterm; honors the menu's switches."
   :description "Open session in project"
   (interactive)
   (let* ((scope (transient-scope))
+         (agnostic-llm--codex-profile
+          (when (eq agnostic-llm-provider 'codex)
+            (agnostic-llm--menu-option-value 'profile)))
          (agnostic-llm-dangerously-skip-permissions
           (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
          (agnostic-llm-model
-          (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
-         (agnostic-llm-effort (agnostic-llm--menu-effort))
+          (or (agnostic-llm--menu-option-value 'model)
+              (unless agnostic-llm--codex-profile agnostic-llm-model)))
+         (agnostic-llm-effort
+          (if agnostic-llm--codex-profile
+              (agnostic-llm--menu-option-value 'effort)
+            (agnostic-llm--menu-effort)))
          (root (or (plist-get scope :root)
                    (when (agnostic-llm--menu-use-cwd-p) default-directory)))
          (label (plist-get scope :label))
          (session-name (agnostic-llm--menu-option-value 'session-name))
-         (current-prefix-arg nil))
+         (current-prefix-arg (when agnostic-llm--codex-profile '(16))))
     (agnostic-llm root label session-name)))
+
+(defun agnostic-llm--menu-codex-profiles ()
+  "Return the base choice and named Codex profiles in the launch environment."
+  (let* ((default-directory
+          (file-name-as-directory
+           (expand-file-name
+            (or (plist-get (transient-scope 'agnostic-llm-menu) :root)
+                (when (agnostic-llm--menu-use-cwd-p) default-directory)
+                (agnostic-llm--project-root)))))
+         (directory
+          (string-trim-right
+           (agnostic-llm--shell-output
+            (agnostic-llm--shell-command-from-argv
+             '("sh" "-c" "printf '%s' \"${CODEX_HOME:-$HOME/.codex}\"")))))
+         (suffix ".config.toml"))
+    (cons "default"
+          (when (and (not (string-empty-p directory)) (file-directory-p directory))
+            (cl-loop for file in (directory-files directory t ".+\\.config\\.toml\\'")
+                     for name = (string-remove-suffix suffix (file-name-nondirectory file))
+                     when (and (not (equal name "default")) (file-regular-p file))
+                     collect name)))))
 
 (defun agnostic-llm--menu-model-description ()
   "Return the model switch label with its current menu value."
@@ -2510,10 +2551,28 @@ Clear saved model or effort defaults that the new provider does not support."
 (agnostic-llm--define-menu-option agnostic-llm--menu-dangerous-option dangerous
   :description "Dangerously skip permission prompts")
 
-(agnostic-llm--define-menu-option agnostic-llm--menu-model-option model
+(agnostic-llm--define-menu-option agnostic-llm--menu-inline-option inline
+  :description "Use inline conversation for Prompt")
+
+(transient-define-suffix agnostic-llm--menu-model-option ()
+  "Select a model and rebuild the menu with the new selection."
   :class 'transient-option
+  :argument (agnostic-llm--transient-option 'model)
   :description #'agnostic-llm--menu-model-description
-  :choices (lambda () (agnostic-llm-model-choices)))
+  :choices #'agnostic-llm-model-choices
+  :transient 'transient--do-call
+  (interactive)
+  (let ((option (transient-suffix-object)))
+    (transient-infix-set option (transient-infix-read option))
+    (transient-setup 'agnostic-llm-menu nil nil
+                     :scope (transient-scope)
+                     :value (transient-args 'agnostic-llm-menu))))
+
+(agnostic-llm--define-menu-option agnostic-llm--menu-profile-option profile
+  :class 'transient-option
+  :description "Codex profile for a new session"
+  :prompt "Codex profile: "
+  :choices #'agnostic-llm--menu-codex-profiles)
 
 (agnostic-llm--define-menu-option agnostic-llm--menu-effort-option effort
   :class 'transient-option
@@ -2563,15 +2622,17 @@ current project; the header highlights the override."
    ("-b" agnostic-llm--menu-btw-option)
    ("-c" agnostic-llm--menu-cwd-option)
    ("-d" agnostic-llm--menu-dangerous-option)
+   ("-i" agnostic-llm--menu-inline-option)
    ("-m" agnostic-llm--menu-model-option)
+   ("-P" agnostic-llm--menu-profile-option
+    :if (lambda () (eq agnostic-llm-provider 'codex)))
    ("-e" agnostic-llm--menu-effort-option)
    ("-n" agnostic-llm--menu-session-name-option)]
   [["Session"
     ("c" agnostic-llm--menu-open-session)
     ("v" "Vterm in project"       agnostic-llm-vterm-here)
     ("b" "Switch buffer"          agnostic-llm-switch-buffer)
-    ("p" "Prompt"                 agnostic-llm-prompt)
-    ("P" agnostic-llm--menu-prompt-bubble)
+    ("p" agnostic-llm--menu-prompt)
     ("r" "Resume last prompt"     agnostic-llm-prompt-resume)
     ("H" "Prompt history"         agnostic-llm-prompt-history)
     ("B" "Set provider"           agnostic-llm-set-provider)

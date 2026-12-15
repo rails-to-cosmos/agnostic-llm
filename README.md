@@ -104,8 +104,8 @@ add it to your `load-path`:
 |-----|-------------------------------------|
 | `c` | Open the LLM session in the project vterm |
 | `v` | Vterm in project                    |
-| `p` | Prompt buffer                       |
-| `P` | Inline prompt (bubble)              |
+| `p` | Prompt buffer (`-i` for an inline conversation) |
+| `-P` | Choose a profile for a new Codex session |
 | `r` | Resume last prompt                  |
 | `H` | Prompt history                      |
 | `B` | Select and persist provider         |
@@ -184,6 +184,12 @@ request-review mode unless `-d` is set.
 (setq agnostic-llm-persistence-strategy 'project)
 ```
 
+With Codex selected, use `-P` in `agnostic-llm-menu` to choose a profile,
+then press `c` to open a fresh session. Choose `default` to use the base
+Codex configuration. Named profiles come from `<name>.config.toml` files
+in `CODEX_HOME` (default `~/.codex`). Use `-m` to override the model for the
+same launch.
+
 `M-x customize-group RET agnostic-llm RET` lists everything.
 
 The 2026-11-28 catalog includes Fable 5.2/5.1/5, Opus 5.5 through 4.5,
@@ -213,12 +219,17 @@ make lint     # package-lint + checkdoc (auto-installs package-lint from MELPA)
 make compile  # byte-compile with warnings as errors
 make test     # run the ERT suite in batch mode
 make          # lint + compile + test (mirrors CI)
-make patch    # bump Package-Version, ELPA style: MAJOR.MINOR.PATCH.BUILD.YYYYMMDD.REV
+make patch    # cut a release: bump Package-Version and promote CHANGELOG.md
               # (also: major, minor, build, rev)
 ```
 
 Byte-compiling needs `transient` and `vterm` available; `make compile` runs
 `package-initialize` so installed packages are on `load-path`.
+
+Record user-visible changes in [CHANGELOG.md](CHANGELOG.md) under `Unreleased`
+as `Added`, `Changed`, `Fixed`, or `Removed` entries. A version target requires
+at least one entry, promotes the section to a dated release, and opens a fresh
+`Unreleased` section. It changes files only; commit and push separately.
 
 ## License
 

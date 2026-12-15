@@ -288,7 +288,9 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
   (dolist (pair '((btw . agnostic-llm--menu-btw-option)
                   (cwd . agnostic-llm--menu-cwd-option)
                   (dangerous . agnostic-llm--menu-dangerous-option)
+                  (inline . agnostic-llm--menu-inline-option)
                   (model . agnostic-llm--menu-model-option)
+                  (profile . agnostic-llm--menu-profile-option)
                   (effort . agnostic-llm--menu-effort-option)
                   (session-name . agnostic-llm--menu-session-name-option)))
     (should
@@ -528,6 +530,89 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
                       "/project" nil nil "project--worker" "role")
                      "codex")))))
 
+(ert-deftest test-menu-model-selection-refreshes-available-options ()
+  "Choosing a model rebuilds the open menu and preserves its other options."
+  (let ((transient-show-menu t)
+        (agnostic-llm-model nil))
+    (save-window-excursion
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (setq-local agnostic-llm-provider 'claude)
+        (cl-labels ((profile-visible-p ()
+                      (with-current-buffer transient--buffer
+                        (string-match-p "Codex profile for a new session"
+                                        (buffer-string)))))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt collection _predicate require-match &rest _)
+                       (should require-match)
+                       (should (member "gpt-6-luna" collection))
+                       "gpt-6-luna")))
+            (unwind-protect
+                (progn
+                  (agnostic-llm-menu default-directory "demo")
+                  (should-not (profile-visible-p))
+                  (execute-kbd-macro (kbd "-d"))
+                  (setq-local agnostic-llm-provider 'codex)
+                  (execute-kbd-macro (kbd "-m"))
+                  (should (profile-visible-p))
+                  (should (member "--model=gpt-6-luna" (transient-get-value)))
+                  (should (member "--dangerously-skip-permissions" (transient-get-value)))
+                  (should (equal (plist-get (transient-scope) :label) "demo")))
+              (when transient--prefix (execute-kbd-macro (kbd "C-g"))))))))))
+
+(ert-deftest test-codex-profile-completion-requires-a-match ()
+  "The profile infix offers the base configuration and named profile files."
+  (let ((option (get 'agnostic-llm--menu-profile-option 'transient--suffix))
+        (directory (make-temp-file "agnostic-llm-codex-profiles" t)))
+    (unwind-protect
+        (progn
+          (dolist (file '("wrike.config.toml" "config.toml"))
+            (with-temp-file (expand-file-name file directory)))
+          (make-directory (expand-file-name "folder.config.toml" directory))
+          (cl-letf (((symbol-function 'transient--show) #'ignore)
+                    ((symbol-function 'transient-scope)
+                     (lambda (&rest _) '(:root "/project/")))
+                    ((symbol-function 'agnostic-llm--shell-output)
+                     (lambda (_)
+                       (should (equal default-directory "/project/"))
+                       directory))
+                    ((symbol-function 'completing-read)
+                     (lambda (_prompt collection _predicate require-match &rest _)
+                       (should require-match)
+                       (should (equal collection '("default" "wrike")))
+                       "default")))
+            (should (equal (transient-infix-read option) "default"))))
+      (delete-directory directory t))))
+
+(ert-deftest test-menu-opens-a-fresh-codex-session-with-selected-profile ()
+  "A chosen profile opens a fresh session and supplies its launch defaults."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-model "gpt-6.3-astra")
+        (agnostic-llm-effort "persistent")
+        (agnostic-llm-dangerously-skip-permissions nil)
+        (arguments '("--profile=default" "--session-name=Review"))
+        opened)
+    (cl-letf (((symbol-function 'transient-scope)
+               (lambda (&rest _) '(:root "/project/" :label "demo")))
+              ((symbol-function 'transient-args)
+               (lambda (&rest _) arguments))
+              ((symbol-function 'agnostic-llm--named-session)
+               (lambda (&rest _) (ert-fail "Fresh launch looked up a saved session")))
+              ((symbol-function 'agnostic-llm--open-vterm)
+               (lambda (&rest args) (setq opened args))))
+      (agnostic-llm--menu-open-session)
+      (should (equal (car opened) "*llm:demo-review*"))
+      (should (equal (cadr opened) "codex"))
+      (setq arguments
+            '("--profile=wrike" "--session-name=Review"
+              "--model=gpt-6-luna" "--effort=low"))
+      (agnostic-llm--menu-open-session)
+      (should (equal (cadr opened)
+                     (agnostic-llm--shell-command-from-argv
+                      '("codex" "--model" "gpt-6-luna" "-c"
+                        "model_reasoning_effort=low" "--profile" "wrike")))))
+    (should-not agnostic-llm--codex-profile)))
+
 (ert-deftest test-codex-bubble-command-starts-and-resumes ()
   "Codex bubbles start with exec and continue with exec resume."
   (let ((agnostic-llm-provider 'codex)
@@ -637,14 +722,26 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
     (cl-letf (((symbol-function 'transient-scope)
                (lambda () (list :root default-directory)))
               ((symbol-function 'transient-args)
-               (lambda (&rest _) '("--model=gpt-6-luna")))
+               (lambda (&rest _) '("--model=gpt-6-luna" "--inline")))
               ((symbol-function 'agnostic-llm)
                (lambda (&rest _) (push (list agnostic-llm-model agnostic-llm-effort) launches)))
               ((symbol-function 'agnostic-llm-prompt-bubble)
                (lambda () (push (list agnostic-llm-model agnostic-llm-effort) launches))))
       (agnostic-llm--menu-open-session)
-      (agnostic-llm--menu-prompt-bubble)
+      (agnostic-llm--menu-prompt)
       (should (equal launches '(("gpt-6-luna" nil) ("gpt-6-luna" nil)))))))
+
+(ert-deftest test-menu-prompt-defaults-to-the-session-prompt ()
+  "Prompt opens the regular prompt unless inline mode is selected."
+  (let ((current-prefix-arg nil)
+        launched)
+    (cl-letf (((symbol-function 'transient-args) (lambda (&rest _) nil))
+              ((symbol-function 'agnostic-llm-prompt)
+               (lambda () (setq launched 'regular)))
+              ((symbol-function 'agnostic-llm-prompt-bubble)
+               (lambda () (setq launched 'inline))))
+      (agnostic-llm--menu-prompt)
+      (should (eq launched 'regular)))))
 
 (ert-deftest test-stale-bubble-callbacks-leave-new-turn-intact ()
   "Late output and exit from an old turn preserve the next turn's state."

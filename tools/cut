@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Promote a populated Unreleased section and open the next one.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+kind=${1:-}
+day=${2:-$(date +%Y-%m-%d)}
+case "$kind" in
+  major|minor|patch|build|rev) ;;
+  *) echo "usage: tools/cut major|minor|patch|build|rev [YYYY-MM-DD]" >&2; exit 2 ;;
+esac
+if [[ ! "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "cut: expected a YYYY-MM-DD date, got '$day'" >&2
+  exit 2
+fi
+stamp=${day//-/}
+
+old=$(sed -n 's/^;; Package-Version: *//p' agnostic-llm.el)
+if [[ ! "$old" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]{8})\.([0-9]+)$ ]]; then
+  echo "cut: agnostic-llm.el has an invalid Package-Version: '$old'" >&2
+  exit 1
+fi
+major=${BASH_REMATCH[1]}
+minor=${BASH_REMATCH[2]}
+patch=${BASH_REMATCH[3]}
+build=${BASH_REMATCH[4]}
+old_stamp=${BASH_REMATCH[5]}
+revision=${BASH_REMATCH[6]}
+case "$kind" in
+  major) new="$((major + 1)).0.0.0.$stamp.0" ;;
+  minor) new="$major.$((minor + 1)).0.0.$stamp.0" ;;
+  patch) new="$major.$minor.$((patch + 1)).0.$stamp.0" ;;
+  build) new="$major.$minor.$patch.$((build + 1)).$stamp.0" ;;
+  rev)
+    if [[ "$old_stamp" == "$stamp" ]]; then
+      new="$major.$minor.$patch.$build.$stamp.$((revision + 1))"
+    else
+      new="$major.$minor.$patch.$build.$stamp.0"
+    fi ;;
+esac
+
+heading=$(grep -m1 '^## ' CHANGELOG.md || true)
+if [[ "$heading" != '## Unreleased' ]]; then
+  echo "cut: CHANGELOG.md must open with '## Unreleased' (found '$heading')" >&2
+  exit 1
+fi
+last_release=$(awk '/^## / { if (++section == 2) { print; exit } }' CHANGELOG.md)
+if [[ "$last_release" != "## $old - "* ]]; then
+  echo "cut: latest changelog release '$last_release' does not match $old" >&2
+  exit 1
+fi
+entries=$(awk '/^## / { section++; next } section == 1 && /^- / { count++ } END { print count+0 }' CHANGELOG.md)
+if (( entries == 0 )); then
+  echo 'cut: Unreleased has no entries to promote' >&2
+  exit 1
+fi
+
+package_next=$(mktemp "$root/agnostic-llm.el.XXXXXX")
+trap 'rm -f "$package_next" "${changelog_next:-}"' EXIT
+changelog_next=$(mktemp "$root/CHANGELOG.md.XXXXXX")
+cp -p agnostic-llm.el "$package_next"
+cp -p CHANGELOG.md "$changelog_next"
+sed "s/^;; Package-Version: $old\$/;; Package-Version: $new/" agnostic-llm.el > "$package_next"
+awk -v heading="## $new - $day" '
+  !moved && /^## Unreleased$/ {
+    print "## Unreleased"
+    print ""
+    print heading
+    moved = 1
+    next
+  }
+  { print }
+' CHANGELOG.md > "$changelog_next"
+mv "$package_next" agnostic-llm.el
+mv "$changelog_next" CHANGELOG.md
+
+echo "agnostic-llm: $old -> $new ($kind); $entries changelog entries released"
