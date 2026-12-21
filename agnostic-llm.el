@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.18.0.0.20261215.0
+;; Package-Version: 0.18.1.0.20261221.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -68,7 +68,7 @@ Default `claude' drives the Claude CLI."
                  (symbol :tag "Other registered provider"))
   :group 'agnostic-llm)
 
-(defcustom agnostic-llm-providers
+(defconst agnostic-llm--built-in-providers
   '((claude :executable          "claude"
             :continue-flag       "-c"
             :print-flag          "-p"
@@ -160,6 +160,10 @@ Default `claude' drives the Claude CLI."
                           ("gemini-pro-orchestrator-carbon" . (:cli-id "gemini-pro-orchestrator"
                                                               :efforts nil)))))
 
+  "Shipped definitions of built-in providers.")
+
+(defcustom agnostic-llm-providers
+  (copy-tree agnostic-llm--built-in-providers)
   "Registry of agentic-CLI providers, keyed by symbol.
 Each entry is (SYMBOL . PLIST); `agnostic-llm-provider' names the active
 one.  PLIST fields:
@@ -169,7 +173,8 @@ one.  PLIST fields:
   :print-flag          one-shot, non-interactive prompt.
   :option-vocabulary   alist translating semantic options into CLI argv
                        templates.  Built-in keys are `model', `effort',
-                       and `dangerous'; a \"%s\" token receives the value.
+                       `dangerous', and, for Codex, `profile'.  A \"%s\"
+                       token receives the value.
   :session-id-flag     pin a stable session id (bubble turns).
   :resume-flag         resume a session by id.
   :session-name-flag   name a new interactive session.
@@ -208,6 +213,10 @@ for a project root.  A provider without `:session-name-flag' may expose an
 interactive `:session-rename-command' template; `%s' receives the
 shell-independent name.
 
+Registered built-in providers inherit missing option templates and
+missing session command functions from the shipped definitions.  Explicit
+mappings, including empty templates and nil session builders, take precedence.
+
 Add an entry and point `agnostic-llm-provider' at it to drive another CLI.
 See docs/multi-backend-design.org."
   :type '(alist :key-type symbol :value-type sexp)
@@ -220,19 +229,32 @@ Signals an error when `agnostic-llm-provider' names no entry in
   (or (alist-get agnostic-llm-provider agnostic-llm-providers)
       (error "Unknown `agnostic-llm-provider': %s" agnostic-llm-provider)))
 
+(defun agnostic-llm--built-in-provider ()
+  "Return the shipped plist for the active provider, or nil."
+  (alist-get agnostic-llm-provider agnostic-llm--built-in-providers))
+
 (defun agnostic-llm--provider-get (key)
-  "Return KEY from the active provider's plist (see `agnostic-llm--provider')."
-  (plist-get (agnostic-llm--provider) key))
+  "Return KEY from the active provider's plist (see `agnostic-llm--provider').
+An omitted session command function inherits the built-in provider's builder."
+  (let ((provider (agnostic-llm--provider)))
+    (if (and (eq key :session-command-function)
+             (not (plist-member provider key)))
+        (plist-get (agnostic-llm--built-in-provider) key)
+      (plist-get provider key))))
 
 (defun agnostic-llm--provider-option-args (option value)
   "Derive argv for semantic OPTION with VALUE under the active provider.
-The provider's `:option-vocabulary' maps OPTION to an argv template.  Each
-\"%s\" occurrence in that template is replaced with VALUE.  A nil VALUE means
-the option is inactive and produces no arguments."
+The provider's `:option-vocabulary' maps OPTION to an argv template.
+Use the shipped template for a built-in option with no configured entry.
+Replace each \"%s\" occurrence with VALUE.  A nil VALUE means the option is
+inactive and produces no arguments."
   (when value
     (when-let* ((template
-                (cdr (assq option
-                           (agnostic-llm--provider-get :option-vocabulary)))))
+                (cdr (or (assq option
+                               (agnostic-llm--provider-get :option-vocabulary))
+                         (assq option
+                               (plist-get (agnostic-llm--built-in-provider)
+                                          :option-vocabulary))))))
       (mapcar (lambda (word)
                 (string-replace "%s" (format "%s" value) word))
               template))))
@@ -842,6 +864,11 @@ claude's layout."
   "Profile for the Codex interactive session being launched.
 The value \"default\" selects the base Codex configuration.")
 
+(defun agnostic-llm--named-codex-profile ()
+  "Return the selected Codex profile name, or nil for the base configuration."
+  (unless (equal agnostic-llm--codex-profile "default")
+    agnostic-llm--codex-profile))
+
 (defun agnostic-llm--codex-session-command
     (root fresh resume-id model effort dangerous &optional name introduction)
   "Build a Codex interactive command for ROOT.
@@ -860,9 +887,10 @@ NAME and INTRODUCTION describe a new named session."
     (agnostic-llm--shell-command-from-argv
      (append base
              (agnostic-llm--provider-options-args model effort dangerous)
-             (agnostic-llm--provider-option-args
-              'profile (unless (equal agnostic-llm--codex-profile "default")
-                         agnostic-llm--codex-profile))))))
+             (when-let* ((profile (agnostic-llm--named-codex-profile)))
+               (or (agnostic-llm--provider-option-args 'profile profile)
+                   (user-error "Codex profile %s has no CLI option template"
+                               profile)))))))
 
 (defun agnostic-llm--session-shell-command
     (root &optional fresh resume-id name introduction)
@@ -876,6 +904,9 @@ provider-native name for a new session; INTRODUCTION is its first prompt."
   (if-let* ((builder (agnostic-llm--provider-get :session-command-function)))
       (funcall builder root fresh resume-id agnostic-llm-model agnostic-llm-effort
                agnostic-llm-dangerously-skip-permissions name introduction)
+    (when (and (eq agnostic-llm-provider 'codex)
+               (agnostic-llm--named-codex-profile))
+      (user-error "A named Codex profile requires a session command builder"))
     (let* ((exe (shell-quote-argument (agnostic-llm--provider-get :executable)))
            (base (cond
                   (resume-id
@@ -2380,6 +2411,20 @@ from each provider's `:option-vocabulary'."))
   (agnostic-llm--menu-option-value-from
    option (transient-args 'agnostic-llm-menu)))
 
+(defun agnostic-llm--menu-session-profile (arguments)
+  "Return the Codex profile selection in ARGUMENTS, or nil when unset."
+  (when (eq agnostic-llm-provider 'codex)
+    (agnostic-llm--menu-option-value-from 'profile arguments)))
+
+(defun agnostic-llm-menu-session-option (option arguments)
+  "Return the model or effort OPTION selected for a session in ARGUMENTS.
+Use the saved default if no profile or explicit override is selected."
+  (or (agnostic-llm--menu-option-value-from option arguments)
+      (unless (agnostic-llm--menu-session-profile arguments)
+        (pcase option
+          ('model agnostic-llm-model)
+          ('effort agnostic-llm-effort)))))
+
 (defun agnostic-llm--menu-dangerous-p ()
   "Return non-nil if the menu's `-d' switch is active for this invocation."
   (agnostic-llm--menu-switch-p 'dangerous))
@@ -2481,17 +2526,16 @@ Clear saved model or effort defaults that the new provider does not support."
   :description "Open session in project"
   (interactive)
   (let* ((scope (transient-scope))
+         (arguments (transient-args 'agnostic-llm-menu))
          (agnostic-llm--codex-profile
-          (when (eq agnostic-llm-provider 'codex)
-            (agnostic-llm--menu-option-value 'profile)))
+          (agnostic-llm--menu-session-profile arguments))
          (agnostic-llm-dangerously-skip-permissions
           (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
          (agnostic-llm-model
-          (or (agnostic-llm--menu-option-value 'model)
-              (unless agnostic-llm--codex-profile agnostic-llm-model)))
+          (agnostic-llm-menu-session-option 'model arguments))
          (agnostic-llm-effort
           (if agnostic-llm--codex-profile
-              (agnostic-llm--menu-option-value 'effort)
+              (agnostic-llm-menu-session-option 'effort arguments)
             (agnostic-llm--menu-effort)))
          (root (or (plist-get scope :root)
                    (when (agnostic-llm--menu-use-cwd-p) default-directory)))
@@ -2524,16 +2568,14 @@ Clear saved model or effort defaults that the new provider does not support."
 (defun agnostic-llm--menu-model-description ()
   "Return the model switch label with its current menu value."
   (format "Model [%s]"
-          (or (agnostic-llm--menu-option-value-from 'model
-                                                    (transient-get-value))
-              agnostic-llm-model "default")))
+          (or (agnostic-llm-menu-session-option 'model (transient-get-value))
+              "default")))
 
 (defun agnostic-llm--menu-effort-description ()
   "Return the effort switch label with its current menu value."
   (format "Effort [%s]"
-          (or (agnostic-llm--menu-option-value-from 'effort
-                                                    (transient-get-value))
-              agnostic-llm-effort "default")))
+          (or (agnostic-llm-menu-session-option 'effort (transient-get-value))
+              "default")))
 
 (defmacro agnostic-llm--define-menu-option (name option &rest properties)
   "Define transient infix NAME for semantic OPTION with PROPERTIES."
@@ -2579,7 +2621,7 @@ Clear saved model or effort defaults that the new provider does not support."
   :description #'agnostic-llm--menu-effort-description
   :choices (lambda ()
              (agnostic-llm-effort-choices-for-model
-              (agnostic-llm--menu-current-model))))
+              (agnostic-llm-menu-session-option 'model (transient-get-value)))))
 
 (agnostic-llm--define-menu-option agnostic-llm--menu-session-name-option session-name
   :class 'transient-option

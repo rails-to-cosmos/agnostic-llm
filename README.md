@@ -187,8 +187,9 @@ request-review mode unless `-d` is set.
 With Codex selected, use `-P` in `agnostic-llm-menu` to choose a profile,
 then press `c` to open a fresh session. Choose `default` to use the base
 Codex configuration. Named profiles come from `<name>.config.toml` files
-in `CODEX_HOME` (default `~/.codex`). Use `-m` to override the model for the
-same launch.
+in `CODEX_HOME` (default `~/.codex`). With a profile selected, `-m` and
+`-e` show `default` for options supplied by Codex. Set either option to
+override it for the same launch.
 
 `M-x customize-group RET agnostic-llm RET` lists everything.
 

@@ -267,6 +267,41 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
       (should (equal (agnostic-llm--menu-effort-description)
                      "Effort [default]")))))
 
+(ert-deftest test-codex-profile-effort-choices ()
+  "Offer efforts for the session model, ignoring a saved model with a profile."
+  (let* ((agnostic-llm-provider 'codex)
+         (agnostic-llm-providers
+          '((codex :models (("first" :efforts ("high"))
+                            ("saved" :efforts ("low"))
+                            ("chosen" :efforts ("medium"))))))
+         (agnostic-llm-model "saved")
+         (option (get 'agnostic-llm--menu-effort-option 'transient--suffix))
+         (choices (oref option choices))
+         arguments)
+    (cl-letf (((symbol-function 'transient-get-value) (lambda () arguments))
+              ((symbol-function 'transient-args) (lambda (_) arguments)))
+      (should (equal (funcall choices) '("low")))
+      (setq arguments '("--profile=work" "--model=chosen"))
+      (should (equal (funcall choices) '("medium")))
+      (dolist (profile '("--profile=work" "--profile=default"))
+        (setq arguments (list profile))
+        (should (equal (funcall choices) '("high")))))))
+
+(ert-deftest test-codex-profile-menu-labels ()
+  "Display explicit overrides and hide saved defaults for profile launches."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-model "saved-model")
+        (agnostic-llm-effort "low")
+        (arguments '("--profile=work" "--model=chosen" "--effort=high")))
+    (cl-letf (((symbol-function 'transient-get-value) (lambda () arguments)))
+      (should (equal (agnostic-llm--menu-model-description) "Model [chosen]"))
+      (should (equal (agnostic-llm--menu-effort-description) "Effort [high]"))
+      (dolist (profile '("--profile=work" "--profile=default"))
+        (setq arguments (list profile))
+        (should (equal (list (agnostic-llm--menu-model-description)
+                             (agnostic-llm--menu-effort-description))
+                       '("Model [default]" "Effort [default]")))))))
+
 (ert-deftest test-transient-header-shows-live-session-name ()
   "The pinned buffer name reflects the live session-name infix."
   (let (arguments)
@@ -583,6 +618,75 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
                        "default")))
             (should (equal (transient-infix-read option) "default"))))
       (delete-directory directory t))))
+
+(ert-deftest test-legacy-provider-options-preserve-overrides ()
+  "Fill missing built-in options while keeping the configured templates."
+  (dolist (agnostic-llm-provider '(claude antigravity))
+    (let ((agnostic-llm-providers
+           (list (list agnostic-llm-provider :option-vocabulary
+                       '((model "--custom=%s"))))))
+      (should (equal (agnostic-llm--provider-options-args "private" "high" t)
+                     '("--custom=private" "--effort" "high"
+                       "--dangerously-skip-permissions"))))))
+
+(ert-deftest test-legacy-provider-options-codex-bubble ()
+  "A retained Codex entry can predate the entire option vocabulary."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-providers
+         '((codex :executable "codex" :bubble-command-function
+                  agnostic-llm--codex-bubble-command)))
+        (agnostic-llm--bubble-session-id "thread")
+        (agnostic-llm--bubble-model "private")
+        (agnostic-llm--bubble-effort "high")
+        (agnostic-llm--bubble-dangerous t)
+        (agnostic-llm-bubble-prompt-prefix ""))
+    (should (equal (agnostic-llm--bubble-command "again")
+                   '("codex" "exec" "resume" "thread" "--model" "private"
+                     "-c" "model_reasoning_effort=high" "--yolo"
+                     "--skip-git-repo-check" "--json" "again")))))
+
+(ert-deftest test-legacy-provider-options-codex-session ()
+  "A fresh session keeps its selected profile even without a custom builder."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-providers
+         '((codex :executable "wrapper" :option-vocabulary
+                  ((profile "--config=%s")))))
+        (agnostic-llm--codex-profile "work")
+        (agnostic-llm-model "private")
+        (agnostic-llm-effort nil)
+        (agnostic-llm-dangerously-skip-permissions nil))
+    (should (equal (agnostic-llm--session-shell-command "/project" t)
+                   (agnostic-llm--shell-command-from-argv
+                    '("wrapper" "--model" "private" "--config=work"))))))
+
+(ert-deftest test-codex-profile-respects-disabled-routing ()
+  "Reject named profiles when routing is disabled and allow base launches."
+  (let ((agnostic-llm-provider 'codex)
+        (agnostic-llm-model nil)
+        (agnostic-llm-effort nil)
+        (agnostic-llm-dangerously-skip-permissions nil))
+    (dolist (settings '((:session-command-function nil)
+                        (:option-vocabulary ((profile)))))
+      (let ((agnostic-llm-providers
+             (list (append '(codex :executable "wrapper") settings))))
+        (let ((agnostic-llm--codex-profile "work"))
+          (should-error (agnostic-llm--session-shell-command "/project" t)
+                        :type 'user-error))
+        (dolist (agnostic-llm--codex-profile '(nil "default"))
+          (should (equal (agnostic-llm--session-shell-command "/project" t)
+                         "wrapper")))))))
+
+(ert-deftest test-codex-profile-survives-legacy-provider-options ()
+  "An older provider list must not silently route a session to the base profile."
+  (let* ((agnostic-llm-provider 'codex)
+         (agnostic-llm-providers (copy-tree agnostic-llm-providers))
+         (agnostic-llm--codex-profile "wrike")
+         (options (agnostic-llm--provider-get :option-vocabulary)))
+    (plist-put (agnostic-llm--provider) :option-vocabulary
+               (assq-delete-all 'profile options))
+    (should (equal (agnostic-llm--codex-session-command
+                    "/project" t nil nil nil nil)
+                   "codex --profile wrike"))))
 
 (ert-deftest test-menu-opens-a-fresh-codex-session-with-selected-profile ()
   "A chosen profile opens a fresh session and supplies its launch defaults."

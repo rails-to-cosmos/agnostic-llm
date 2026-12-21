@@ -9,3 +9,4 @@ other; start here and follow the links.
 - [[file:multi-backend-design.org][Multi-backend design]] — the original design
   and migration notes for driving multiple agentic CLIs. Claude Code and
   OpenAI Codex are now built-in providers.
+- [[file:system-design/2026-12-21-provider-options-system-design.md][Provider options after an upgrade]] — how a saved provider entry supplies options for sessions and bubbles.

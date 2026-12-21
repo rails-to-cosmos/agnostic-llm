@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions use
 
 ## Unreleased
 
+## 0.18.1.0.20261221.0 - 2026-12-21
+
+### Fixed
+
+- Restore missing built-in CLI options and the Codex session builder when Emacs retains older provider settings. Keep custom templates and honor the selected Codex profile.
+- Show the model and effort overrides for profile launches in the session menu. Display `default` for options supplied by the selected Codex configuration and offer effort choices from the provider's default catalog entry when the configuration supplies the model.
+
 ## 0.18.0.0.20261215.0 - 2026-12-15
 
 ### Added
