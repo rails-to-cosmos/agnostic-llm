@@ -3,7 +3,7 @@
 ;; Copyright (c) 2026 Dmitry Akatov
 ;; Author: Dmitry Akatov <dmitry.akatov@protonmail.com>
 ;; URL: https://github.com/rails-to-cosmos/agnostic-llm
-;; Package-Version: 0.18.1.0.20261221.0
+;; Package-Version: 0.19.0.0.20261229.0
 ;; Package-Requires: ((emacs "28.1") (transient "0.4.0") (vterm "0.0.2"))
 ;; Keywords: convenience, tools
 
@@ -60,11 +60,12 @@
 
 (defcustom agnostic-llm-provider 'claude
   "Symbol selecting the active entry in `agnostic-llm-providers'.
-The built-in choices are `claude', `codex', and `antigravity'.
+The built-in choices are `claude', `codex', `antigravity', and `gemini-web'.
 Default `claude' drives the Claude CLI."
   :type '(choice (const :tag "Claude Code" claude)
                  (const :tag "OpenAI Codex" codex)
                  (const :tag "Google Antigravity" antigravity)
+                 (const :tag "Gemini web companion" gemini-web)
                  (symbol :tag "Other registered provider"))
   :group 'agnostic-llm)
 
@@ -158,7 +159,16 @@ Default `claude' drives the Claude CLI."
                           ("gemini-3.1-pro-high" . (:efforts nil))
                           ("gemini-pro-orchestrator-neon" . (:efforts nil))
                           ("gemini-pro-orchestrator-carbon" . (:cli-id "gemini-pro-orchestrator"
-                                                              :efforts nil)))))
+                                                              :efforts nil))))
+
+    (gemini-web :executable "gemini-web"
+                :print-flag "--print"
+                :session-id-flag "--session-id"
+                :resume-flag "--session-id"
+                :session-name-flag "--name"
+                :session-introduction-flag "--initial-prompt"
+                :model-prefix ""
+                :models (("gemini-web" . (:efforts nil)))))
 
   "Shipped definitions of built-in providers.")
 
@@ -224,10 +234,55 @@ See docs/multi-backend-design.org."
 
 (defun agnostic-llm--provider ()
   "Return the plist describing the active provider.
-Signals an error when `agnostic-llm-provider' names no entry in
-`agnostic-llm-providers'."
+The shipped Gemini web entry also serves older saved registries.
+Signal an error when no provider matches `agnostic-llm-provider'."
   (or (alist-get agnostic-llm-provider agnostic-llm-providers)
+      (and (eq agnostic-llm-provider 'gemini-web)
+           (alist-get 'gemini-web agnostic-llm--built-in-providers))
       (error "Unknown `agnostic-llm-provider': %s" agnostic-llm-provider)))
+
+(defun agnostic-llm--provider-for-model (model)
+  "Return the provider serving MODEL."
+  (or (car (agnostic-llm--model-selection model)) agnostic-llm-provider))
+
+(defun agnostic-llm--provider-entries ()
+  "Return configured providers, including the shipped Gemini web entry."
+  (if (assq 'gemini-web agnostic-llm-providers)
+      agnostic-llm-providers
+    (append agnostic-llm-providers
+            (list (assq 'gemini-web agnostic-llm--built-in-providers)))))
+
+(defun agnostic-llm--model-label (provider model)
+  "Return MODEL's menu label for PROVIDER."
+  (if (eq provider 'gemini-web)
+      "gemini-web"
+    (let ((prefix (concat (symbol-name provider) "-")))
+      (concat prefix (string-remove-prefix prefix model)))))
+
+(defun agnostic-llm--model-selection (model)
+  "Return (PROVIDER . NATIVE-MODEL) for MODEL.
+Known menu labels identify their provider.  A qualified custom name uses
+PROVIDER/MODEL; an unqualified name belongs to the active provider."
+  (when model
+    (or (cl-loop for (provider . plist) in (agnostic-llm--provider-entries)
+                 thereis (cl-loop for (name . spec) in (plist-get plist :models)
+                                  when (and (not (plist-get spec :hidden))
+                                            (equal model
+                                                   (agnostic-llm--model-label
+                                                    provider name)))
+                                  return (cons provider name)))
+        (cl-loop for (provider) in (agnostic-llm--provider-entries)
+                 for prefix = (concat (symbol-name provider) "/")
+                 when (string-prefix-p prefix model)
+                 return (let ((native (substring model (length prefix))))
+                          (when (string-empty-p native)
+                            (user-error "Enter a model name after %s" prefix))
+                          (cons provider native)))
+        (cons agnostic-llm-provider model))))
+
+(defun agnostic-llm--native-model (model)
+  "Return MODEL's name for its provider CLI."
+  (cdr (agnostic-llm--model-selection model)))
 
 (defun agnostic-llm--built-in-provider ()
   "Return the shipped plist for the active provider, or nil."
@@ -261,11 +316,13 @@ inactive and produces no arguments."
 
 (defun agnostic-llm--provider-options-args (model effort dangerous)
   "Derive provider argv for semantic MODEL, EFFORT, and DANGEROUS options."
-  (append (agnostic-llm--provider-option-args
-           'model (or (plist-get (cdr (assoc model (agnostic-llm--models))) :cli-id)
-                      model))
-          (agnostic-llm--provider-option-args 'effort effort)
-          (agnostic-llm--provider-option-args 'dangerous dangerous)))
+  (let* ((agnostic-llm-provider (agnostic-llm--provider-for-model model))
+         (native (agnostic-llm--native-model model)))
+    (append (agnostic-llm--provider-option-args
+             'model (or (plist-get (cdr (assoc native (agnostic-llm--models))) :cli-id)
+                        native))
+            (agnostic-llm--provider-option-args 'effort effort)
+            (agnostic-llm--provider-option-args 'dangerous dangerous))))
 
 (defun agnostic-llm--models ()
   "Return the active provider's model catalog (its `:models' alist)."
@@ -496,14 +553,24 @@ tool-use confirmation prompts."
 
 (defun agnostic-llm-model-choices ()
   "Return the model names offered by `agnostic-llm-menu' under the `-m' switch.
-The names come from the active provider's visible models, in table order."
-  (cl-loop for (name . spec) in (agnostic-llm--models)
-           unless (plist-get spec :hidden) collect name))
+Each configured provider contributes its visible models."
+  (cl-loop for (provider . plist) in (agnostic-llm--provider-entries)
+           append (cl-loop for (name . spec) in (plist-get plist :models)
+                           unless (plist-get spec :hidden)
+                           collect (agnostic-llm--model-label provider name))))
+
+(defun agnostic-llm--read-model (prompt initial-input history)
+  "Read a model with PROMPT, INITIAL-INPUT, and HISTORY."
+  (let ((value (string-trim
+                (completing-read prompt (agnostic-llm-model-choices)
+                                 nil nil initial-input history))))
+    (unless (string-empty-p value) value)))
 
 (defcustom agnostic-llm-model nil
-  "Model name passed through the active provider's option vocabulary.
-Nil uses the CLI's configured default.  A string is passed through
-verbatim unless its catalog entry specifies a `:cli-id'.
+  "Model name for the selected provider.
+Nil uses the active CLI's configured default.  A menu label selects its
+provider; PROVIDER/MODEL selects an unlisted model for that provider.
+The `gemini-web' value selects the Gemini Web Companion CLI.
 
 Normally toggled per-invocation via the `-m' switch in `agnostic-llm-menu'
 rather than set directly.  Applies to the main `*llm:PROJECT*'
@@ -578,7 +645,9 @@ The `:efforts' list from MODEL's entry in the active provider's catalog,
 or nil when MODEL is unknown or its entry declares no efforts.  With nil
 the menu's `-e' switch offers no choices and `agnostic-llm--menu-effort'
 passes no effort to the CLI."
-  (plist-get (cdr (agnostic-llm--model-spec model)) :efforts))
+  (let ((agnostic-llm-provider (agnostic-llm--provider-for-model model)))
+    (plist-get (cdr (agnostic-llm--model-spec
+                     (agnostic-llm--native-model model))) :efforts)))
 
 (defcustom agnostic-llm-effort nil
   "Reasoning effort passed through the active provider's option vocabulary.
@@ -1140,7 +1209,9 @@ Without prefix: reuse the existing buffer, or create one.
 With \\[universal-argument]: new buffer, continue session if possible.
 With \\[universal-argument] \\[universal-argument]: new buffer, fresh session."
   (interactive)
-  (pcase-let* ((`(,derived . ,root)
+  (let ((agnostic-llm-provider
+         (agnostic-llm--provider-for-model agnostic-llm-model)))
+    (pcase-let* ((`(,derived . ,root)
                 (if user-root
                     (cons (file-name-nondirectory
                            (directory-file-name (expand-file-name user-root)))
@@ -1213,7 +1284,7 @@ With \\[universal-argument] \\[universal-argument]: new buffer, fresh session."
     ;; scope to that directory: `agnostic-llm--project-root' in this vterm now
     ;; returns USER-ROOT instead of walking up to an ancestor project marker.
     (when (and user-root (agnostic-llm-buffer-p))
-      (setq-local agnostic-llm--root-override root))))
+      (setq-local agnostic-llm--root-override root)))))
 
 ;;;###autoload
 (defun agnostic-llm-vterm-here ()
@@ -1839,11 +1910,19 @@ project's session vterm (queues if busy)."
     (let* ((prompt (string-trim (buffer-string)))
            (ctx    agnostic-llm--prompt-context-prefix)
            (root   agnostic-llm--prompt-project-root)
+           (provider agnostic-llm-provider)
+           (model agnostic-llm-model)
+           (effort agnostic-llm-effort)
+           (dangerous agnostic-llm-dangerously-skip-permissions)
            (buf    (current-buffer))
            (full   (if ctx (concat ctx prompt) prompt)))
       (when (string-empty-p prompt) (user-error "Empty prompt"))
       (kill-buffer buf)
-      (agnostic-llm--send-prompt full root))))
+      (let ((agnostic-llm-provider provider)
+            (agnostic-llm-model model)
+            (agnostic-llm-effort effort)
+            (agnostic-llm-dangerously-skip-permissions dangerous))
+        (agnostic-llm--send-prompt full root)))))
 
 (defun agnostic-llm-prompt-cancel ()
   "Cancel the prompt or response.
@@ -1879,7 +1958,11 @@ invocation as a subprocess and streams the reply into the same bubble.
 Nothing is saved to prompt history and the main session vterm is
 untouched."
   (interactive "P")
-  (let* ((bubble (consp arg))
+  (let* ((provider (agnostic-llm--provider-for-model agnostic-llm-model))
+         (model agnostic-llm-model)
+         (effort agnostic-llm-effort)
+         (dangerous agnostic-llm-dangerously-skip-permissions)
+         (bubble (consp arg))
          (root (agnostic-llm--project-root default-directory))
          (file-name (buffer-file-name))
          (prefix (unless bubble
@@ -1902,11 +1985,21 @@ untouched."
                 (get-buffer-create "*agnostic-llm-prompt*"))))
     (with-current-buffer buf
       (if bubble
-          (agnostic-llm--prepare-bubble-buffer root)
+          (progn
+            (let ((agnostic-llm-provider provider))
+              (agnostic-llm--prepare-bubble-buffer root))
+            (setq-local agnostic-llm--bubble-provider provider)
+            (setq-local agnostic-llm--bubble-model model)
+            (setq-local agnostic-llm--bubble-effort effort)
+            (setq-local agnostic-llm--bubble-dangerous dangerous))
         (agnostic-llm-prompt-mode)
         (erase-buffer)
         (setq-local agnostic-llm--prompt-project-root root)
-        (setq-local agnostic-llm--prompt-bubble nil))
+        (setq-local agnostic-llm--prompt-bubble nil)
+        (setq-local agnostic-llm-provider provider)
+        (setq-local agnostic-llm-model model)
+        (setq-local agnostic-llm-effort effort)
+        (setq-local agnostic-llm-dangerously-skip-permissions dangerous))
       (setq-local agnostic-llm--prompt-context-prefix prefix)
       (when bubble
         (goto-char (point-max))
@@ -2506,20 +2599,22 @@ Clear saved model or effort defaults that the new provider does not support."
   "Open a prompt, with an inline conversation when the switch is active."
   :description "Prompt"
   (interactive)
-  (if (or (agnostic-llm--menu-switch-p 'inline) (consp current-prefix-arg))
-      (let ((agnostic-llm-bubble-prompt-prefix
-             (if (agnostic-llm--menu-switch-p 'btw) "/btw " ""))
-            (agnostic-llm-dangerously-skip-permissions
-             (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
-            (agnostic-llm-model
-             (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
-            (agnostic-llm-effort (agnostic-llm--menu-effort))
-            (agnostic-llm--root-override
-             (or (plist-get (transient-scope) :root)
-                 (when (agnostic-llm--menu-use-cwd-p) default-directory)
-                 agnostic-llm--root-override)))
-        (agnostic-llm-prompt-bubble))
-    (agnostic-llm-prompt)))
+  (let* ((agnostic-llm-model
+          (or (agnostic-llm--menu-option-value 'model) agnostic-llm-model))
+         (agnostic-llm-provider
+          (agnostic-llm--provider-for-model agnostic-llm-model))
+         (agnostic-llm-effort (agnostic-llm--menu-effort))
+         (agnostic-llm-dangerously-skip-permissions
+          (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
+         (agnostic-llm-bubble-prompt-prefix
+          (if (agnostic-llm--menu-switch-p 'btw) "/btw " ""))
+         (agnostic-llm--root-override
+          (or (plist-get (transient-scope) :root)
+              (when (agnostic-llm--menu-use-cwd-p) default-directory)
+              agnostic-llm--root-override)))
+    (if (or (agnostic-llm--menu-switch-p 'inline) (consp current-prefix-arg))
+        (agnostic-llm-prompt-bubble)
+      (agnostic-llm-prompt))))
 
 (transient-define-suffix agnostic-llm--menu-open-session ()
   "Open the project's agent session vterm; honors the menu's switches."
@@ -2527,12 +2622,14 @@ Clear saved model or effort defaults that the new provider does not support."
   (interactive)
   (let* ((scope (transient-scope))
          (arguments (transient-args 'agnostic-llm-menu))
+         (agnostic-llm-model
+          (agnostic-llm-menu-session-option 'model arguments))
+         (agnostic-llm-provider
+          (agnostic-llm--provider-for-model agnostic-llm-model))
          (agnostic-llm--codex-profile
           (agnostic-llm--menu-session-profile arguments))
          (agnostic-llm-dangerously-skip-permissions
           (or agnostic-llm-dangerously-skip-permissions (agnostic-llm--menu-dangerous-p)))
-         (agnostic-llm-model
-          (agnostic-llm-menu-session-option 'model arguments))
          (agnostic-llm-effort
           (if agnostic-llm--codex-profile
               (agnostic-llm-menu-session-option 'effort arguments)
@@ -2602,6 +2699,7 @@ Clear saved model or effort defaults that the new provider does not support."
   :argument (agnostic-llm--transient-option 'model)
   :description #'agnostic-llm--menu-model-description
   :choices #'agnostic-llm-model-choices
+  :reader #'agnostic-llm--read-model
   :transient 'transient--do-call
   (interactive)
   (let ((option (transient-suffix-object)))
@@ -2667,7 +2765,9 @@ current project; the header highlights the override."
    ("-i" agnostic-llm--menu-inline-option)
    ("-m" agnostic-llm--menu-model-option)
    ("-P" agnostic-llm--menu-profile-option
-    :if (lambda () (eq agnostic-llm-provider 'codex)))
+    :if (lambda ()
+          (eq (agnostic-llm--provider-for-model
+               (agnostic-llm--menu-current-model)) 'codex)))
    ("-e" agnostic-llm--menu-effort-option)
    ("-n" agnostic-llm--menu-session-name-option)]
   [["Session"
@@ -2677,7 +2777,6 @@ current project; the header highlights the override."
     ("p" agnostic-llm--menu-prompt)
     ("r" "Resume last prompt"     agnostic-llm-prompt-resume)
     ("H" "Prompt history"         agnostic-llm-prompt-history)
-    ("B" "Set provider"           agnostic-llm-set-provider)
     ("M" "Set default model"      agnostic-llm-set-default-model)
     ("?" "Describe at point"      agnostic-llm-describe-at-point)
     ("R" "Show last response"     agnostic-llm-show-last-response)]

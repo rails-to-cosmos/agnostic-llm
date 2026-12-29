@@ -11,7 +11,7 @@ system — all under a [`transient`](https://github.com/magit/transient) menu.
 Provider-agnostic: the executable, commands, session-store layout, response
 parser, and model/effort catalog live in `agnostic-llm-providers`, keyed by
 `agnostic-llm-provider`. The built-in providers are Claude Code, OpenAI
-Codex, and Google Antigravity. Claude Code is the default. Roadmap in
+Codex, Google Antigravity, and Gemini Web Companion. Claude Code is the default. Roadmap in
 [`docs/multi-backend-design.org`](docs/multi-backend-design.org).
 
 ## Features
@@ -39,8 +39,9 @@ Codex, and Google Antigravity. Claude Code is the default. Roadmap in
   buffer.
 - **Annotations** — drop `FIXME`/`TODO` comments at point, persisted and
   listable per project, and hand the whole set back to the LLM to resolve.
-- **Model / effort switches** — pick the model and reasoning effort per
-  invocation from the menu, or set a persistent default.
+- **Model / effort switches** — `-m` selects a provider and model for one
+  invocation; `-e` selects its reasoning effort. Use `provider/model` for an
+  unlisted model, or save a default with `M`.
 - **Native Codex integration** — interactive sessions use `codex resume
   --last`, bubbles use resumable `codex exec --json` threads, and the response
   viewer reads Codex rollout JSONL by project.
@@ -64,6 +65,9 @@ Codex, and Google Antigravity. Claude Code is the default. Roadmap in
   [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), and `antigravity` uses
   [Google Antigravity CLI](https://antigravity.google/docs/install/?tab=cli)
   (`agy` 1.5.30 or later).
+
+Gemini Web Companion uses a signed-in Gemini browser tab through a local bridge.
+Choose `gemini-web` with `-m`. See [Gemini web setup](docs/gemini-web-provider.md).
 
 ## Installation
 

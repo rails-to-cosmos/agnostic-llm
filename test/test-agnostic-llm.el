@@ -189,12 +189,39 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
     (should-not (agnostic-llm-effort-choices-for-model "claude-bare-1"))))
 
 (ert-deftest test-model-choices-order ()
-  "`agnostic-llm-model-choices' returns the table names in order."
+  "Model choices append the Gemini web route after the provider catalog."
   (test-agnostic-llm--with-models test-agnostic-llm--models
     (should (equal (agnostic-llm-model-choices)
-                   '("claude-fable-5" "claude-sonnet-5" "claude-opus-5"
-                     "claude-opus-4-8" "claude-opus-4-7" "claude-opus-4-6"
-                     "claude-sonnet-4-6" "claude-haiku-4-5")))))
+                   '("test-claude-fable-5" "test-claude-sonnet-5" "test-claude-opus-5"
+                     "test-claude-opus-4-8" "test-claude-opus-4-7" "test-claude-opus-4-6"
+                     "test-claude-sonnet-4-6" "test-claude-haiku-4-5" "gemini-web")))))
+
+(ert-deftest test-model-picker-resolves-provider-without-changing-default ()
+  "Menu labels and qualified custom names retain their native CLI IDs."
+  (let ((agnostic-llm-provider 'claude)
+        (agnostic-llm-providers
+         '((claude :models (("claude-sonnet-5")))
+           (codex :models (("gpt-6-sol" :efforts ("high"))))))
+        selection)
+    (should (equal (agnostic-llm-model-choices)
+                   '("claude-sonnet-5" "codex-gpt-6-sol" "gemini-web")))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt choices _predicate require-match &rest _)
+                 (should-not require-match)
+                 (should (member "gemini-web" choices))
+                 selection)))
+      (setq selection "codex-gpt-6-sol")
+      (should (equal (agnostic-llm--read-model "Model: " nil nil) selection))
+      (should (equal (agnostic-llm--model-selection selection)
+                     '(codex . "gpt-6-sol")))
+      (should (equal (agnostic-llm-effort-choices-for-model selection)
+                     '("high")))
+      (setq selection "codex/gpt-private")
+      (should (equal (agnostic-llm--model-selection
+                      (agnostic-llm--read-model "Model: " nil nil))
+                     '(codex . "gpt-private")))
+      (should-error (agnostic-llm--model-selection "codex/") :type 'user-error)
+      (should (eq agnostic-llm-provider 'claude)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Provider abstraction
@@ -211,6 +238,93 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
   "The shipped default provider drives the claude CLI."
   (should (eq agnostic-llm-provider 'claude))
   (should (equal (agnostic-llm--provider-get :executable) "claude")))
+
+(ert-deftest test-gemini-web-provider-uses-bridge-cli ()
+  "Gemini web sessions and bubbles call the companion CLI."
+  (let ((agnostic-llm-provider 'gemini-web)
+        (agnostic-llm-model nil)
+        (agnostic-llm-effort nil)
+        (agnostic-llm-dangerously-skip-permissions nil)
+        (agnostic-llm--bubble-session-id "chat-1"))
+    (should (equal (agnostic-llm--session-shell-command default-directory)
+                   "gemini-web"))
+    (should (equal (agnostic-llm--bubble-command "hello")
+                   '("gemini-web" "--session-id" "chat-1" "--print" "hello")))
+    (should (string-match-p
+             "--initial-prompt"
+             (agnostic-llm--session-shell-command
+              default-directory nil nil "research" "Act as researcher")))))
+
+(ert-deftest test-gemini-web-works-with-older-saved-provider-registry ()
+  "The new model route works when saved provider settings predate it."
+  (let ((agnostic-llm-provider 'gemini-web)
+        (agnostic-llm-providers '((claude :executable "claude"))))
+    (should (equal (agnostic-llm--provider-get :executable) "gemini-web"))))
+
+(ert-deftest test-gemini-web-model-routes-menu-actions ()
+  "Choosing Gemini web with -m routes sessions and bubbles to its CLI."
+  (let ((agnostic-llm-provider 'claude)
+        (agnostic-llm-model nil)
+        (current-prefix-arg nil)
+        launches)
+    (cl-letf (((symbol-function 'transient-args)
+               (lambda (&rest _) '("--model=gemini-web" "--inline")))
+              ((symbol-function 'transient-scope)
+               (lambda (&rest _) nil))
+              ((symbol-function 'agnostic-llm)
+               (lambda (&rest _)
+                 (push (list agnostic-llm-provider agnostic-llm-model) launches)))
+              ((symbol-function 'agnostic-llm-prompt-bubble)
+               (lambda ()
+                 (push (list agnostic-llm-provider agnostic-llm-model) launches))))
+      (agnostic-llm--menu-open-session)
+      (agnostic-llm--menu-prompt)
+      (should (equal launches
+                     '((gemini-web "gemini-web")
+                       (gemini-web "gemini-web")))))))
+
+(ert-deftest test-gemini-web-model-survives-prompt-buffer ()
+  "A regular prompt keeps the chosen Gemini route until it is sent."
+  (let ((agnostic-llm-provider 'claude)
+        (agnostic-llm-model nil)
+        sent)
+    (cl-letf (((symbol-function 'transient-args)
+               (lambda (&rest _) '("--model=gemini-web")))
+              ((symbol-function 'transient-scope)
+               (lambda (&rest _) nil))
+              ((symbol-function 'pop-to-buffer) #'ignore)
+              ((symbol-function 'agnostic-llm--send-prompt)
+               (lambda (&rest _)
+                 (setq sent (list agnostic-llm-provider agnostic-llm-model)))))
+      (agnostic-llm--menu-prompt)
+      (with-current-buffer "*agnostic-llm-prompt*"
+        (insert "hello")
+        (agnostic-llm-prompt-send))
+      (should (equal sent '(gemini-web "gemini-web"))))))
+
+(ert-deftest test-gemini-web-default-model-routes-direct-session ()
+  "A saved Gemini web model selects the companion CLI on direct launch."
+  (let ((agnostic-llm-provider 'claude)
+        (agnostic-llm-model "gemini-web")
+        (current-prefix-arg nil)
+        command)
+    (cl-letf (((symbol-function 'agnostic-llm--open-vterm)
+               (lambda (_name launch &rest _) (setq command launch))))
+      (agnostic-llm)
+      (should (equal command "gemini-web")))))
+
+(ert-deftest test-gemini-web-bubble-has-a-session-from-antigravity ()
+  "Model routing gives a Gemini bubble its own session ID."
+  (let ((agnostic-llm-provider 'antigravity)
+        (agnostic-llm-model "gemini-web"))
+    (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+      (agnostic-llm-prompt '(4))
+      (let ((buffer (get-buffer "*agnostic-llm-bubble*")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (eq agnostic-llm--bubble-provider 'gemini-web))
+              (should (stringp agnostic-llm--bubble-session-id)))
+          (kill-buffer buffer))))))
 
 (ert-deftest test-provider-get-reads-active-entry ()
   "`agnostic-llm--provider-get' reads a field from the active provider."
@@ -536,7 +650,7 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
   "Codex is a built-in provider with its native executable and models."
   (let ((agnostic-llm-provider 'codex))
     (should (equal (agnostic-llm--provider-get :executable) "codex"))
-    (should (member "gpt-6-astra" (agnostic-llm-model-choices)))
+    (should (member "codex-gpt-6-astra" (agnostic-llm-model-choices)))
     (should (member "xhigh"
                     (agnostic-llm-effort-choices-for-model "gpt-5.6-terra")))))
 
@@ -579,18 +693,17 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
                                         (buffer-string)))))
           (cl-letf (((symbol-function 'completing-read)
                      (lambda (_prompt collection _predicate require-match &rest _)
-                       (should require-match)
-                       (should (member "gpt-6-luna" collection))
-                       "gpt-6-luna")))
+                       (should-not require-match)
+                       (should (member "codex-gpt-6-luna" collection))
+                       "codex-gpt-6-luna")))
             (unwind-protect
                 (progn
                   (agnostic-llm-menu default-directory "demo")
                   (should-not (profile-visible-p))
                   (execute-kbd-macro (kbd "-d"))
-                  (setq-local agnostic-llm-provider 'codex)
                   (execute-kbd-macro (kbd "-m"))
                   (should (profile-visible-p))
-                  (should (member "--model=gpt-6-luna" (transient-get-value)))
+                  (should (member "--model=codex-gpt-6-luna" (transient-get-value)))
                   (should (member "--dangerously-skip-permissions" (transient-get-value)))
                   (should (equal (plist-get (transient-scope) :label) "demo")))
               (when transient--prefix (execute-kbd-macro (kbd "C-g"))))))))))
@@ -792,7 +905,8 @@ would fail to match \"claude-sonnet-5\" and silently lose \"ultracode\"."
                     '("agy" "--conversation" "abc" "--model" "Orchestrator (Neon)"))))
     (dolist (selection '(("gemini-pro-orchestrator-neon" . "gemini-pro-orchestrator-neon")
                          ("gemini-pro-orchestrator-carbon" . "gemini-pro-orchestrator")))
-      (should (member (car selection) (agnostic-llm-model-choices)))
+      (should (member (concat "antigravity-" (car selection))
+                      (agnostic-llm-model-choices)))
       (let ((agnostic-llm-model (car selection)))
         (should (equal (agnostic-llm--session-shell-command default-directory nil "abc")
                        (format "agy --conversation abc --model %s" (cdr selection)))))
@@ -1082,13 +1196,14 @@ infixes, so opening it signals \"Suffix command ... is not defined\"."
                      ("gpt-6-sol" . (:efforts ("default" "low" "medium" "high" "xhigh" "max" "ultra")))
                      ("gpt-6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))
                      ("gpt-5.6-luna" . (:efforts ("default" "low" "medium" "high" "xhigh" "max")))))
-      (should (member (car entry) (agnostic-llm-model-choices)))
+      (should (member (concat "codex-" (car entry))
+                      (agnostic-llm-model-choices)))
       (should (equal (plist-get (cdr entry) :efforts)
                      (agnostic-llm-effort-choices-for-model (car entry)))))
     (dolist (name '("gpt-5.6-sol" "gpt-5.6-terra"))
       (should-not (member name (agnostic-llm-model-choices)))
       (should (member "ultra" (agnostic-llm-effort-choices-for-model name))))
-    (should (equal (car (agnostic-llm-model-choices)) "gpt-6.3-astra"))
+    (should (member "codex-gpt-6.3-astra" (agnostic-llm-model-choices)))
     (should-not (member "persistent" (agnostic-llm-effort-choices-for-model "gpt-6.2-astra")))))
 
 (ert-deftest test-model-variants-keep-independent-efforts ()

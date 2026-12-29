@@ -6,6 +6,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions use
 
 ## Unreleased
 
+## 0.19.0.0.20261229.0 - 2026-12-29
+
+### Added
+
+- Add `gemini-web` for sessions and prompts through a signed-in Chrome tab.
+
+### Changed
+
+- Let `-m` select a provider and model together for each invocation, including custom `provider/model` names. Remove the separate provider action from the menu.
+
 ## 0.18.1.0.20261221.0 - 2026-12-21
 
 ### Fixed
