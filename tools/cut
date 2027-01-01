@@ -58,10 +58,12 @@ if (( entries == 0 )); then
 fi
 
 package_next=$(mktemp "$root/agnostic-llm.el.XXXXXX")
-trap 'rm -f "$package_next" "${changelog_next:-}"' EXIT
+trap 'rm -f "$package_next" "${changelog_next:-}" "${readme_next:-}"' EXIT
 changelog_next=$(mktemp "$root/CHANGELOG.md.XXXXXX")
+readme_next=$(mktemp "$root/README.md.XXXXXX")
 cp -p agnostic-llm.el "$package_next"
 cp -p CHANGELOG.md "$changelog_next"
+cp -p README.md "$readme_next"
 sed "s/^;; Package-Version: $old\$/;; Package-Version: $new/" agnostic-llm.el > "$package_next"
 awk -v heading="## $new - $day" '
   !moved && /^## Unreleased$/ {
@@ -73,7 +75,18 @@ awk -v heading="## $new - $day" '
   }
   { print }
 ' CHANGELOG.md > "$changelog_next"
+badge_prefix='[![Version](https://img.shields.io/badge/version-'
+badge_suffix='-176B62.svg)](CHANGELOG.md)'
+if ! awk -v old_badge="$badge_prefix$old$badge_suffix" -v new_badge="$badge_prefix$new$badge_suffix" '
+  $0 == old_badge { print new_badge; updated++; next }
+  { print }
+  END { if (updated != 1) exit 1 }
+' README.md > "$readme_next"; then
+  echo "cut: README.md must contain one version badge matching $old" >&2
+  exit 1
+fi
 mv "$package_next" agnostic-llm.el
 mv "$changelog_next" CHANGELOG.md
+mv "$readme_next" README.md
 
 echo "agnostic-llm: $old -> $new ($kind); $entries changelog entries released"

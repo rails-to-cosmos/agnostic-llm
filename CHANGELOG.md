@@ -6,6 +6,13 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions use
 
 ## Unreleased
 
+## 0.19.0.0.20270101.0 - 2027-01-01
+
+### Added
+
+- Add README badges for the minimum Emacs version and the current release.
+  Version bumps update the release badge.
+
 ## 0.19.0.0.20261229.0 - 2026-12-29
 
 ### Added

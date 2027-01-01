@@ -1,5 +1,8 @@
 # agnostic-llm
 
+[![Emacs 28.1+](https://img.shields.io/badge/Emacs-28.1%2B-7F5AB6.svg)](agnostic-llm.el)
+[![Version](https://img.shields.io/badge/version-0.19.0.0.20270101.0-176B62.svg)](CHANGELOG.md)
+
 Agentic CLI integration for Emacs.
 
 Drives an agentic CLI from Emacs (the
